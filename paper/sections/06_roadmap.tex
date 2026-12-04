@@ -1,0 +1,12 @@
+\section{Delivery Roadmap and Manuscript Revision Protocol}
+\label{sec:roadmap}
+
+Development is structured across four milestones tracked in \texttt{TODO.md}:
+\begin{itemize}
+  \item \textbf{M1 (Foundation \& Cross-Chip Tokenizer):} CI license/security gates, canonical GRCh38 + cM manifest, strand-normalized DTC/VCF tokenizer, and isolated Zarr~v3 cohort generator.
+  \item \textbf{M2 (Backbone \& Multi-Task Pretraining):} Hierarchical LD-window backbone, chip-dropout MLM + contrastive pretraining on 1000G/HGDP/synthetic cohorts, five single-genome heads, and Qdrant IBD bi-encoder.
+  \item \textbf{M3 (Challenge Arms \& Hardening):} Automated Challenge Arms A--F benchmarking, peak VRAM/latency profiling, and checkpoint restore drills.
+  \item \textbf{M4 (Biobank Scale \& Release):} Multi-node FSDP scaling, empirical paper completion, and \texttt{v1.0.0} release.
+\end{itemize}
+
+This manuscript is maintained under modular LaTeX source control (\texttt{paper/main.tex}, \texttt{sections/*.tex}, \texttt{figures/*.tex}, and \texttt{refs.bib}) alongside \texttt{paper/REVISION.md} so every experimental milestone updates figures and generated result tables reproducibly.

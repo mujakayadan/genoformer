@@ -1,0 +1,15 @@
+\section{Training Data, Licensing Isolation, and Compute Scaling}
+\label{sec:data}
+
+\subsection{Post-openSNP Data Strategy}
+Following the permanent shutdown and data purge of openSNP in April~2025, large-scale public DTC genotype dumps are no longer available. Genoformer therefore adopts a two-tier data pipeline:
+\begin{enumerate}
+  \item \textbf{Privacy-Safe Synthetic Pretraining:} Using \texttt{msprime}~\cite{baumdicker2021efficient} and \texttt{stdpopsim} demographic models parameterized by human Out-of-Africa and multi-way admixture histories, an offline pipeline generates millions of diverse genomes with exact ground-truth phase, LAI tracts, and IBD segments---preventing memorization of real human participants (consistent with SNPBag~\cite{xu2025towards}).
+  \item \textbf{Public WGS Fine-Tuning \& Evaluation:} Real human linkage and rare-variant calibration use publicly consented 30$\times$ WGS reference panels (1000 Genomes Project 3,202 samples~\cite{lalli2026chm13} and HGDP+1kG), evaluated strictly on held-out trios and cross-chip probe masks.
+\end{enumerate}
+
+\subsection{GPL-3.0 Isolation Boundary}
+Both \texttt{msprime} and \texttt{stdpopsim} carry \texttt{GPL-3.0-or-later} licenses, whereas Genoformer ships under \texttt{Apache-2.0}. To maintain clean permissive licensing for downstream clinical and commercial adoption, simulation tools are strictly excluded from \texttt{pyproject.toml} runtime dependencies. They execute solely in an isolated offline generator writing language-agnostic \texttt{Zarr v3} shards consumed by the permissive core (\texttt{torch}, \texttt{snps}, \texttt{cyvcf2}, \texttt{polars}, \texttt{zarr}, \texttt{safetensors}).
+
+\subsection{Phase 1 to Biobank Scaling}
+Because Stage~1 Neighborhood Attention scales as $O(L \cdot w)$ and checkpoints serialize safely via \texttt{safetensors} (eliminating arbitrary \texttt{pickle} deserialization), Phase~1 pretraining and ablations over $650\text{k}$ canonical loci run cleanly on $1\text{--}8\times$ GPUs via PyTorch DDP with \texttt{bf16} mixed precision, before scaling via multi-node FSDP to $1\text{M}+$ genome corpora in Phase~2.

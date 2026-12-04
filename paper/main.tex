@@ -1,0 +1,38 @@
+\documentclass[11pt]{article}
+
+\setlength{\topmargin}{-0.5in}
+\setlength{\textheight}{9.0in}
+\setlength{\oddsidemargin}{0in}
+\setlength{\evensidemargin}{0in}
+\setlength{\textwidth}{6.5in}
+
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage[backend=biber,style=numeric,sorting=none]{biblatex}
+\usepackage{hyperref}
+
+\addbibresource{refs.bib}
+
+\title{\textbf{Genoformer: A Cross-Chip SNP Foundation Model for Ancestry, Phasing, Imputation, Relatedness, and Polygenic Risk}}
+\author{Muja Kayadan \\ \texttt{github.com/mujakayadan/genoformer}}
+\date{Revision \texttt{v0.1.0-draft} --- December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Direct-to-consumer (DTC) genotyping arrays from 23andMe, AncestryDNA, and FamilyTreeDNA capture sparse, unphased single nucleotide polymorphism (SNP) profiles with low cross-vendor probe overlap (only ${\approx}100\text{k}$--$160\text{k}$ shared markers between 23andMe v5 and AncestryDNA), while nucleotide-level DNA language models struggle on kilobase-gapped array data and miss population-genetic linkage disequilibrium (LD) semantics. We introduce the architecture and research specification for \textbf{Genoformer}, an Apache-2.0 multi-task SNP foundation model unifying cross-chip tokenization, hierarchical $O(L)$ LD-window attention with physical and genetic-map $(\Delta\log\text{bp}, \Delta\text{cM})$ relative bias, chip-dropout self-supervised pretraining, and modular heads for genotype imputation, haplotype phasing, global and local ancestry inference, bi-encoder identity-by-descent (IBD) relative search, and non-linear polygenic risk prediction. We further define six quantitative \emph{Challenge Arms} against Beagle~5.4, SHAPEIT5, Gnomix, Neural ADMIXTURE, KING, and LDpred2, alongside a GPL-isolated coalescent simulation strategy enabling Phase~1 experimentation on $1\text{--}8$ GPUs and seamless scaling to biobank corpora.
+\end{abstract}
+
+\input{sections/01_intro}
+\input{sections/02_related}
+\input{sections/03_architecture}
+\input{sections/04_challenge_arms}
+\input{sections/05_data_governance}
+\input{sections/06_roadmap}
+
+\printbibliography
+
+\end{document}

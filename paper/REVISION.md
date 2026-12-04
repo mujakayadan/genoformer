@@ -1,0 +1,7 @@
+# Genoformer Manuscript Revision Log
+
+Tracks revisions of the LaTeX paper (`paper/main.tex`) alongside repository milestones and architecture updates.
+
+| Revision | Date | Scope | Key Changes |
+| --- | --- | --- | --- |
+| `v0.1.0-draft` | 2026-12-04 | Initial specification & study | Problem formulation, cross-chip SNP tokenization design, factorized coordinate/genetic-map embeddings, multi-task heads (imputation, phasing, global/local ancestry, IBD relatedness, polygenic risk), and 6 structured challenge arms against SOTA baselines. |
