@@ -1,0 +1,88 @@
+groups:
+  - name: genoformer_training_and_inference
+    rules:
+      - alert: GenoformerLossNaN
+        expr: >-
+          genoformer_loss_nan_consecutive >= 2
+          or genoformer_alert_state{alert="GenoformerLossNaN"} == 1
+        for: 0m
+        labels:
+          severity: critical
+          component: training
+          runbook: docs/runbook.md
+        annotations:
+          summary: "Training loss diverged (NaN or Inf) for >= 2 consecutive steps"
+          description: >-
+            GenoformerLossNaN triggered: inspect last MLflow gradient norm logs,
+            halt torchrun job, resume from last verified safetensors checkpoint
+            with 0.5x learning rate, and verify Zarr v3 shard checksums.
+          runbook_section: "Monitoring and alerts"
+
+      - alert: GpuUtilizationLow
+        expr: >-
+          avg_over_time(genoformer_gpu_utilization_percent[15m]) < 60
+          or genoformer_alert_state{alert="GpuUtilizationLow"} == 1
+        for: 15m
+        labels:
+          severity: warning
+          component: training
+          runbook: docs/runbook.md
+        annotations:
+          summary: "Mean GPU SM utilization < 60% for > 15 min during training"
+          description: >-
+            GpuUtilizationLow triggered: check dataloader worker count (num_workers)
+            and S3/Zarr prefetch throughput; inspect iostat and network saturation.
+          runbook_section: "Monitoring and alerts"
+
+      - alert: CrossChipDriftHigh
+        expr: >-
+          genoformer_cross_chip_cosine_similarity < 0.95
+          or genoformer_alert_state{alert="CrossChipDriftHigh"} == 1
+        for: 0m
+        labels:
+          severity: high
+          component: evaluation
+          runbook: docs/runbook.md
+        annotations:
+          summary: "Cross-chip same-sample cosine similarity dropped below 0.95"
+          description: >-
+            CrossChipDriftHigh triggered: Challenge Arm E 23andMe-v5 vs.
+            AncestryDNA-v2 representation cosine similarity fell below 0.95.
+            Verify canonical GRCh38 strand-flip table and probe mask SHA-256.
+          runbook_section: "Monitoring and alerts"
+
+      - alert: ImputationRegression
+        expr: >-
+          (genoformer_imputation_r2_baseline - genoformer_imputation_r2) > 0.01
+          or genoformer_alert_state{alert="ImputationRegression"} == 1
+        for: 0m
+        labels:
+          severity: high
+          component: evaluation
+          runbook: docs/runbook.md
+        annotations:
+          summary: "Challenge Arm A imputation R2 regressed > 0.01 vs. @champion"
+          description: >-
+            ImputationRegression triggered: block checkpoint promotion and diff
+            configs/ and tokenizer vocabulary hash against the previous @champion run.
+          runbook_section: "Monitoring and alerts"
+
+      - alert: QdrantIndexLatencyHigh
+        expr: >-
+          histogram_quantile(
+            0.95,
+            sum(rate(genoformer_qdrant_query_latency_ms_bucket[1h])) by (le)
+          ) > 150
+          or genoformer_qdrant_query_latency_p95_ms > 150
+        for: 5m
+        labels:
+          severity: warning
+          component: ibd-index
+          runbook: docs/runbook.md
+        annotations:
+          summary: "p95 IBD vector query latency exceeded 150 ms"
+          description: >-
+            QdrantIndexLatencyHigh triggered: inspect Qdrant HNSW ef parameter,
+            RAM pressure, and shard balance; trigger index compaction or scale
+            read replicas.
+          runbook_section: "Monitoring and alerts"
