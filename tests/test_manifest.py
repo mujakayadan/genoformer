@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 from io import StringIO
 from pathlib import Path
 
@@ -378,3 +379,23 @@ def test_headered_genetic_map_and_store_edge_cases(tmp_path: Path) -> None:
     bad_gmf.write_bytes(b"BADMAGIC" + b"\x00" * 64)
     with pytest.raises(ManifestValidationError):
         CanonicalManifest.load_mmap(bad_gmf, verify_sha256=False)
+
+    # Corrupt JSON metadata header -> ManifestValidationError (closes handle cleanly)
+    corrupt_meta = bytearray(gmf_path.read_bytes())
+    corrupt_meta[64:70] = b"{{{bad"
+    corrupt_meta_path = tmp_path / "corrupt_meta.gmf"
+    corrupt_meta_path.write_bytes(bytes(corrupt_meta))
+    with pytest.raises(ManifestValidationError):
+        CanonicalManifest.load_mmap(corrupt_meta_path, verify_sha256=False)
+
+    # NaN cM inside binary section -> ManifestValidationError
+    nan_cm_buf = bytearray(gmf_path.read_bytes())
+    # Metadata starts at 64, padded to 8 bytes; for 1 locus, chrom_idx=1 byte -> padded 8 bytes,
+    # bp=4 bytes -> padded 8 bytes, then cm (float64) at aligned offset.
+    meta_len = struct.unpack_from("<I", nan_cm_buf, 40)[0]
+    cm_offset = ((64 + meta_len + 7) & ~7) + 8 + 8
+    struct.pack_into("<d", nan_cm_buf, cm_offset, float("nan"))
+    nan_cm_path = tmp_path / "nan_cm.gmf"
+    nan_cm_path.write_bytes(bytes(nan_cm_buf))
+    with pytest.raises(ManifestValidationError):
+        CanonicalManifest.load_mmap(nan_cm_path, verify_sha256=False)

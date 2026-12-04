@@ -30,7 +30,9 @@ from genoformer.manifest.schema import (
     normalize_chip_name,
     normalize_chromosome,
     normalize_rsid,
+    validate_af,
     validate_bp,
+    validate_cm,
     validate_input_file,
     validate_nonempty_path,
 )
@@ -310,15 +312,24 @@ class CanonicalManifest:
             self.close()
             raise ManifestValidationError("Corrupted manifest metadata bounds")
 
-        meta_obj = json.loads(bytes(self._root_view[meta_start:meta_end]).decode("utf-8"))
-        raw_chips = meta_obj["chip_names"]
-        self.chip_names: tuple[str, ...] = tuple(normalize_chip_name(c) for c in raw_chips)
+        try:
+            meta_obj = json.loads(bytes(self._root_view[meta_start:meta_end]).decode("utf-8"))
+            if not isinstance(meta_obj, dict):
+                raise TypeError("Manifest metadata header must be a JSON object")
+            raw_chips = meta_obj["chip_names"]
+            if not isinstance(raw_chips, list):
+                raise TypeError("Manifest chip_names header must be a list")
+            self.chip_names: tuple[str, ...] = tuple(normalize_chip_name(c) for c in raw_chips)
+            self.schema_version: str = str(meta_obj["schema_version"])
+            self.assembly: str = str(meta_obj["assembly"])
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+            self.close()
+            raise ManifestValidationError(f"Corrupted manifest metadata header: {exc}") from exc
+
         if len(self.chip_names) != num_chips:
             self.close()
             raise ManifestValidationError("Manifest chip count mismatch in header")
         self._chip_to_idx: dict[str, int] = {name: idx for idx, name in enumerate(self.chip_names)}
-        self.schema_version: str = str(meta_obj["schema_version"])
-        self.assembly: str = str(meta_obj["assembly"])
         self.num_loci: int = int(num_loci)
         self._mask_row_bytes: int = int(mask_row_bytes)
 
@@ -372,6 +383,9 @@ class CanonicalManifest:
                 raise ManifestValidationError(f"Invalid chromosome index {c_idx} at locus {idx}")
             bp = int(self._bp_view[idx])
             cm = float(self._cm_view[idx])
+            if not math.isfinite(cm) or cm < 0.0:
+                self.close()
+                raise ManifestValidationError(f"Invalid cM value {cm!r} at locus {idx}")
 
             if c_idx < prev_chrom_idx:
                 self.close()
@@ -787,12 +801,16 @@ class CanonicalManifest:
             chrom = normalize_chromosome(str(row["chrom"]))
             chrom_idx = CHROMOSOME_TO_INDEX[chrom]
             bp = validate_bp(int(row["bp_grch38"]))
-            cm = float(row["cm"])
+            cm = validate_cm(float(row["cm"]))
             ref = normalize_allele(str(row["ref"]), field_name="ref")
             alt = normalize_allele(str(row["alt"]), field_name="alt")
+            if ref == alt:
+                raise ManifestValidationError(
+                    f"Biallelic Parquet locus at {chrom}:{bp} must have ref != alt (got {ref}/{alt})"
+                )
             rsid = normalize_rsid(row["rsid"])
             raw_af = row["af"]
-            af: float | None = None if raw_af is None else float(raw_af)
+            af: float | None = None if raw_af is None else validate_af(float(raw_af))
             masks = tuple(bool(row[col]) for col in mask_cols)
             loci.append(
                 CanonicalLocus(
