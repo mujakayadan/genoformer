@@ -376,13 +376,14 @@ def _init_distributed(logger: StructuredLogger) -> _DistributedContext:
     use_cuda = torch.cuda.is_available()
 
     if world_size > 1 or dist.is_initialized():
-        backend = "nccl" if use_cuda else "gloo"
+        backend = "nccl" if (use_cuda and sys.platform != "win32") else "gloo"
         if not dist.is_initialized():
             dist.init_process_group(backend=backend)
         else:
+            backend = str(dist.get_backend())
             rank = dist.get_rank()
             world_size = dist.get_world_size()
-        if use_cuda:
+        if use_cuda and not (backend == "gloo" and sys.platform == "win32"):
             torch.cuda.set_device(local_rank)
             device = torch.device("cuda", local_rank)
         else:
