@@ -71,8 +71,8 @@ Add permissive runtime dependencies (`torch`, `snps`, `cyvcf2`, `polars`, `zarr`
 
 **Acceptance criteria**
 
-- [ ] `uv lock --check` passes and `pyproject.toml` contains zero GPL dependencies.
-- [ ] CI job verifies runtime package licenses on every PR to `dev`.
+- [x] `uv lock --check` passes and `pyproject.toml` contains zero GPL dependencies.
+- [x] CI job verifies runtime package licenses on every PR to `dev`.
 
 ## E-02 Canonical manifest and cross-chip DTC tokenizer
 
@@ -90,8 +90,8 @@ Implement `src/genoformer/manifest/` to assemble the canonical biallelic SNP uni
 
 **Acceptance criteria**
 
-- [ ] Manifest builder is deterministic with SHA-256 verification and fast binary search / memory-mapped lookup.
-- [ ] Unit tests verify monotonic `cM` interpolation across recombination hotspots.
+- [x] Manifest builder is deterministic with SHA-256 verification and fast binary search / memory-mapped lookup.
+- [x] Unit tests verify monotonic `cM` interpolation across recombination hotspots.
 
 ### T-004 Implement cross-chip DTC and VCF parser with strand normalization
 
@@ -105,8 +105,8 @@ Implement `src/genoformer/tokenizer/` wrapping `snps` (`2.12.1`) for 23andMe (v3
 
 **Acceptance criteria**
 
-- [ ] Tokenizing synthetic 23andMe v5 and AncestryDNA v2 subsets of the same 1000G individual yields identical token values at all overlapping loci.
-- [ ] Fuzz/edge-case tests reject malformed lines, path traversal, and oversized inputs without OOM.
+- [x] Tokenizing synthetic 23andMe v5 and AncestryDNA v2 subsets of the same 1000G individual yields identical token values at all overlapping loci.
+- [x] Fuzz/edge-case tests reject malformed lines, path traversal, and oversized inputs without OOM.
 
 ## E-03 Isolated synthetic cohort simulation and Zarr v3 streaming
 
@@ -124,8 +124,8 @@ Create standalone simulation scripts in `scripts/sim/` (separate environment/pyp
 
 **Acceptance criteria**
 
-- [ ] End-to-end smoke run generates 1,000 synthetic chr22 genomes with verified Zarr v3 schema (`genoformer_zarr_schema = "1.0"`) and SHA-256 manifest.
-- [ ] `src/genoformer` contains zero imports from `msprime` or `stdpopsim`.
+- [x] End-to-end smoke run generates 1,000 synthetic chr22 genomes with verified Zarr v3 schema (`genoformer_zarr_schema = "1.0"`) and SHA-256 manifest.
+- [x] `src/genoformer` contains zero imports from `msprime` or `stdpopsim`.
 
 ### T-006 Implement Zarr v3 streaming dataset and dynamic chip-dropout collator
 
@@ -139,7 +139,7 @@ Implement `src/genoformer/data/loader.py` (`ZarrCohortDataset` and `ChipMaskColl
 
 **Acceptance criteria**
 
-- [ ] Collator emits paired cross-chip views of the same sample with exact ground-truth targets.
+- [x] Collator emits paired cross-chip views of the same sample with exact ground-truth targets.
 - [ ] Dataloader sustains >= 90% GPU feed utilization on synthetic chr22 benchmark without memory leaks.
 
 ## E-04 Hierarchical LD-window Transformer backbone

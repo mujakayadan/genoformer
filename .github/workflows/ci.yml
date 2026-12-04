@@ -22,6 +22,10 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
+      - name: Audit runtime dependency licenses
+        run: |
+          uv lock --check
+          uv run python scripts/check_licenses.py
       - run: uv run prek run --all-files --show-diff-on-failure
         env:
           SKIP: no-commit-to-branch

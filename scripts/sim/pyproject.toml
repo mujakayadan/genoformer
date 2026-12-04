@@ -1,0 +1,13 @@
+[project]
+name = "genoformer-sim"
+version = "0.1.0"
+description = "Isolated offline GPL-3.0 coalescent simulation pipeline for Genoformer Zarr v3 shards."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "GPL-3.0-or-later"
+dependencies = [
+    "msprime==1.4.5",
+    "numpy>=2.2.0",
+    "stdpopsim==0.3.0",
+    "zarr==3.4.2",
+]
