@@ -124,8 +124,8 @@ Create standalone simulation scripts in `scripts/sim/` (separate environment/pyp
 
 **Acceptance criteria**
 
-- [ ] End-to-end smoke run generates 1,000 synthetic chr22 genomes with verified Zarr v3 schema (`genoformer_zarr_schema = "1.0"`) and SHA-256 manifest.
-- [ ] `src/genoformer` contains zero imports from `msprime` or `stdpopsim`.
+- [x] End-to-end smoke run generates 1,000 synthetic chr22 genomes with verified Zarr v3 schema (`genoformer_zarr_schema = "1.0"`) and SHA-256 manifest.
+- [x] `src/genoformer` contains zero imports from `msprime` or `stdpopsim`.
 
 ### T-006 Implement Zarr v3 streaming dataset and dynamic chip-dropout collator
 
@@ -139,7 +139,7 @@ Implement `src/genoformer/data/loader.py` (`ZarrCohortDataset` and `ChipMaskColl
 
 **Acceptance criteria**
 
-- [ ] Collator emits paired cross-chip views of the same sample with exact ground-truth targets.
+- [x] Collator emits paired cross-chip views of the same sample with exact ground-truth targets.
 - [ ] Dataloader sustains >= 90% GPU feed utilization on synthetic chr22 benchmark without memory leaks.
 
 ## E-04 Hierarchical LD-window Transformer backbone
