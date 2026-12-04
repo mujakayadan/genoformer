@@ -7,7 +7,7 @@ Genoformer is an Apache-2.0 multi-task human SNP foundation model and cross-chip
 | Owner | Genoformer maintainers (`mujakayadan/genoformer`) |
 | Repository | `mujakayadan/genoformer` |
 | Platform | Local / 1–8x GPU DDP (Phase 1) and AWS EC2 Multi-Node FSDP + S3 (Phase 2) |
-| Status | Proposed |
+| Status | Accepted |
 
 ## 1. Context and scope
 
@@ -383,11 +383,11 @@ erDiagram
 | ADR | Decision | Status |
 |---|---|---|
 | [0001](docs/adr/0001-record-architecture-decisions.md) | Record architecture decisions | Accepted |
-| [0002](docs/adr/0002-factorized-cross-chip-snp-tokenizer.md) | Adopt factorized cross-chip SNP tokenization over nucleotide BPE | Proposed |
-| [0003](docs/adr/0003-isolate-gpl-simulation-pipeline.md) | Isolate GPL-3.0 population-genetic simulation tools from Apache-2.0 core | Proposed |
-| [0004](docs/adr/0004-hierarchical-neighborhood-attention-backbone.md) | Use hierarchical local-LD neighborhood attention with cM-aware relative bias | Proposed |
-| [0005](docs/adr/0005-multi-task-heads-and-ibd-biencoder.md) | Decouple single-genome task heads from bi-encoder IBD relatedness search | Proposed |
-| [0006](docs/adr/0006-chip-dropout-pretraining-and-challenge-arms.md) | Enforce chip-dropout pretraining and six quantitative challenge arms | Proposed |
+| [0002](docs/adr/0002-factorized-cross-chip-snp-tokenizer.md) | Adopt factorized cross-chip SNP tokenization over nucleotide BPE | Accepted |
+| [0003](docs/adr/0003-isolate-gpl-simulation-pipeline.md) | Isolate GPL-3.0 population-genetic simulation tools from Apache-2.0 core | Accepted |
+| [0004](docs/adr/0004-hierarchical-neighborhood-attention-backbone.md) | Use hierarchical local-LD neighborhood attention with cM-aware relative bias | Accepted |
+| [0005](docs/adr/0005-multi-task-heads-and-ibd-biencoder.md) | Decouple single-genome task heads from bi-encoder IBD relatedness search | Accepted |
+| [0006](docs/adr/0006-chip-dropout-pretraining-and-challenge-arms.md) | Enforce chip-dropout pretraining and six quantitative challenge arms | Accepted |
 
 ## 18. Risks
 

@@ -55,9 +55,9 @@ Create `src/genoformer/logger.py` (structured JSON/text diagnostics to `stderr` 
 
 **Acceptance criteria**
 
-- [ ] `uv run genoformer --help` lists `tokenize`, `train`, `predict`, `ibd-search`, and `bench`.
-- [ ] Diagnostics write exclusively to `stderr`; structured output writes to `stdout`.
-- [ ] `uv run ruff check . && uv run ty check && uv run pytest` pass.
+- [x] `uv run genoformer --help` lists `tokenize`, `train`, `predict`, `ibd-search`, and `bench`.
+- [x] Diagnostics write exclusively to `stderr`; structured output writes to `stdout`.
+- [x] `uv run ruff check . && uv run ty check && uv run pytest` pass.
 
 ### T-002 Add CI license audit and runtime dependency pinning
 
