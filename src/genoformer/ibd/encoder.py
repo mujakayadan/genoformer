@@ -123,6 +123,7 @@ class IBDWindowBiEncoder(nn.Module):
         n_haplotypes: int = 2,
         max_genome_bytes: int = DEFAULT_MAX_GENOME_BYTES,
         dropout: float = 0.0,
+        layer_norm_eps: float = 1e-5,
         logger: StructuredLogger | None = None,
     ) -> None:
         super().__init__()
@@ -170,7 +171,7 @@ class IBDWindowBiEncoder(nn.Module):
                 storage_dtype=self.storage_dtype,
             )
 
-        self.input_norm = nn.LayerNorm(d_model)
+        self.input_norm = nn.LayerNorm(d_model, eps=layer_norm_eps)
         self.pool_attn = nn.Linear(d_model, 1)
         self.projector = nn.Sequential(
             nn.Linear(d_model, self.hidden_dim),
@@ -194,6 +195,7 @@ class IBDWindowBiEncoder(nn.Module):
     ) -> IBDWindowBiEncoder:
         """Instantiate an IBDWindowBiEncoder aligned to a GenoformerModelConfig."""
         dropout = float(getattr(config, "dropout", 0.0))
+        layer_norm_eps = float(getattr(config, "layer_norm_eps", 1e-5))
         resolved_window_cm = float(getattr(config, "ibd_window_cm", window_cm))
         resolved_embed_dim = (
             int(embed_dim)
@@ -209,6 +211,7 @@ class IBDWindowBiEncoder(nn.Module):
             n_haplotypes=n_haplotypes,
             max_genome_bytes=max_genome_bytes,
             dropout=dropout,
+            layer_norm_eps=layer_norm_eps,
             logger=logger,
         )
 

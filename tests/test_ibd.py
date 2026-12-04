@@ -25,13 +25,7 @@ from genoformer.ibd import (
     ibd_contrastive_loss,
 )
 from genoformer.logger import StructuredLogger
-
-
-@dataclass(frozen=True)
-class _StubModelConfig:
-    d_model: int = 64
-    dropout: float = 0.0
-    ibd_dim: int = 64
+from genoformer.model import FactorizedSNPEmbedding, GenoformerModelConfig, normalize_bp_tensor
 
 
 @dataclass(frozen=True)
@@ -52,7 +46,7 @@ def test_biencoder_l2_normalization_and_byte_budget() -> None:
     log_stream = StringIO()
     logger = StructuredLogger("genoformer.test.ibd", stream=log_stream)
     encoder = IBDWindowBiEncoder.from_config(
-        _StubModelConfig(d_model=64, ibd_dim=64),
+        GenoformerModelConfig(d_model=64, n_heads=4, dropout=0.0, ibd_dim=64),
         window_cm=1.5,
         storage_dtype="float16",
         n_haplotypes=2,
@@ -502,10 +496,26 @@ def test_qdrant_http_roundtrip_and_url_validation() -> None:
 
 
 def test_default_model_config_budget_and_cross_window_index() -> None:
-    # GenoformerModelConfig defaults (d_model=256, ibd_dim=128) fit <= 1 MB at 2.0 cM float16.
-    cfg = _StubModelConfig(d_model=256, dropout=0.1, ibd_dim=128)
+    # Default GenoformerModelConfig (d_model=256, ibd_dim=128) fits <= 1 MB at 2.0 cM float16.
+    cfg = GenoformerModelConfig()
     encoder = IBDWindowBiEncoder.from_config(cfg, window_cm=2.0, storage_dtype="float16")
     assert encoder.estimate_genome_bytes(n_haplotypes=2) <= DEFAULT_MAX_GENOME_BYTES
+
+    # Smoke integration with FactorizedSNPEmbedding -> IBDWindowBiEncoder.
+    small_cfg = GenoformerModelConfig(d_model=64, n_heads=4, ibd_dim=32, dropout=0.0)
+    snp_emb = FactorizedSNPEmbedding(small_cfg)
+    small_ibd = IBDWindowBiEncoder.from_config(small_cfg, window_cm=1.5)
+    chrom_ids = torch.ones((2, 16), dtype=torch.long)
+    bp = torch.linspace(1_000_000, 3_000_000, steps=16, dtype=torch.long).unsqueeze(0).expand(2, 16)
+    norm_bp = normalize_bp_tensor(chrom_ids, bp)
+    cm = torch.linspace(0.1, 2.9, steps=16, dtype=torch.float32).unsqueeze(0).expand(2, 16)
+    states = torch.zeros((2, 16), dtype=torch.long)
+    ref = torch.zeros((2, 16), dtype=torch.long)
+    alt = torch.ones((2, 16), dtype=torch.long)
+    token_states = snp_emb(states, chrom_ids, norm_bp, cm, ref, alt)
+    ibd_out = small_ibd(token_states, chrom_ids, cm, positions_bp=bp)
+    assert ibd_out.embeddings.shape == (2, 2, 32)
+    assert ibd_out.within_byte_budget is True
 
     idx = InMemoryCosineIndex(dimension=4, match_same_window=False)
     v1 = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
