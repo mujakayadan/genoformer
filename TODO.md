@@ -158,8 +158,8 @@ Implement `src/genoformer/model/embeddings.py` combining chromosome, normalized 
 
 **Acceptance criteria**
 
-- [ ] Forward pass handles arbitrary SNP subset spacings without fixed index assumptions.
-- [ ] Unit tests verify gradient flow and shape invariance across variable missingness ratios.
+- [x] Forward pass handles arbitrary SNP subset spacings without fixed index assumptions.
+- [x] Unit tests verify gradient flow and shape invariance across variable missingness ratios.
 
 ### T-008 Implement local LD-window Neighborhood Attention and safetensors checkpoints
 
@@ -173,8 +173,8 @@ Implement Stage 1 local Neighborhood Attention (`natten` `0.21.7` on CUDA with p
 
 **Acceptance criteria**
 
-- [ ] Both `natten` and PyTorch fallback paths produce numerically consistent outputs (`atol <= 1e-4` in fp32) on test fixtures.
-- [ ] Model loads/saves strictly via `safetensors` with zero `pickle` usage.
+- [x] Both `natten` and PyTorch fallback paths produce numerically consistent outputs (`atol <= 1e-4` in fp32) on test fixtures.
+- [x] Model loads/saves strictly via `safetensors` with zero `pickle` usage.
 
 ### T-009 Add Phase 1 DDP pretraining loop and MLflow + OTel telemetry
 
@@ -188,7 +188,7 @@ Implement `src/genoformer/train.py` supporting `torchrun` DDP, bf16 mixed precis
 
 **Acceptance criteria**
 
-- [ ] Pretraining smoke run on 1,000 synthetic chr22 genomes converges MLM + contrastive cross-chip loss and resumes cleanly from checkpoint.
+- [x] Pretraining smoke run on 1,000 synthetic chr22 genomes converges MLM + contrastive cross-chip loss and resumes cleanly from checkpoint.
 
 ## E-05 Multi-task prediction heads and IBD bi-encoder
 
@@ -206,7 +206,7 @@ Implement `src/genoformer/model/heads.py` with masked dosage imputation head, he
 
 **Acceptance criteria**
 
-- [ ] All five heads train jointly in a multi-task smoke test without gradient explosion or NaN.
+- [x] All five heads train jointly in a multi-task smoke test without gradient explosion or NaN.
 - [ ] `genoformer predict` outputs valid imputed VCF/JSON, GA proportions, LAI painting intervals, and PRS scores in `<= 2.0s` p95 on GPU for 650k loci.
 
 ### T-011 Build IBD window bi-encoder and Qdrant vector search integration
@@ -221,7 +221,7 @@ Implement per-`1–2 cM` haplotype window projection producing compact L2-normal
 
 **Acceptance criteria**
 
-- [ ] Simulated sibling, first-cousin, and third-cousin pairs are retrieved with F1 >= 0.95 against planted `msprime` IBD ground truth.
+- [x] Simulated sibling, first-cousin, and third-cousin pairs are retrieved with F1 >= 0.95 against planted `msprime` IBD ground truth.
 - [ ] Qdrant p95 query latency stays `<= 150 ms` on 100k indexed window vectors in integration test.
 
 ## E-06 Quantitative Challenge Arms (Arms A–F)
