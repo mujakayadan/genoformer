@@ -17,13 +17,13 @@
 
 \title{\textbf{Genoformer: A Cross-Chip SNP Foundation Model for Ancestry, Phasing, Imputation, Relatedness, and Polygenic Risk}}
 \author{Muja Kayadan \\ \texttt{github.com/mujakayadan/genoformer}}
-\date{Revision \texttt{v0.1.0-draft} --- December 2026}
+\date{Revision \texttt{v0.2.0-draft}, December 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-Direct-to-consumer (DTC) genotyping arrays from 23andMe, AncestryDNA, and FamilyTreeDNA capture sparse, unphased single nucleotide polymorphism (SNP) profiles with low cross-vendor probe overlap (only ${\approx}100\text{k}$--$160\text{k}$ shared markers between 23andMe v5 and AncestryDNA), while nucleotide-level DNA language models struggle on kilobase-gapped array data and miss population-genetic linkage disequilibrium (LD) semantics. We introduce the architecture and research specification for \textbf{Genoformer}, an Apache-2.0 multi-task SNP foundation model unifying cross-chip tokenization, hierarchical $O(L)$ LD-window attention with physical and genetic-map $(\Delta\log\text{bp}, \Delta\text{cM})$ relative bias, chip-dropout self-supervised pretraining, and modular heads for genotype imputation, haplotype phasing, global and local ancestry inference, bi-encoder identity-by-descent (IBD) relative search, and non-linear polygenic risk prediction. We further define six quantitative \emph{Challenge Arms} against Beagle~5.4, SHAPEIT5, Gnomix, Neural ADMIXTURE, KING, and LDpred2, alongside a GPL-isolated coalescent simulation strategy enabling Phase~1 experimentation on $1\text{--}8$ GPUs and seamless scaling to biobank corpora.
+Direct-to-consumer (DTC) genotyping arrays from 23andMe, AncestryDNA, and FamilyTreeDNA capture sparse, unphased single nucleotide polymorphism (SNP) profiles with limited cross-vendor probe overlap (only ${\approx}100\text{k}$--$160\text{k}$ shared markers between 23andMe v5 and AncestryDNA). Concurrently, nucleotide-level DNA language models are poorly suited to kilobase-gapped array data and lack population-genetic linkage disequilibrium (LD) semantics. We present the architecture and evaluation specification of \textbf{Genoformer}, an Apache-2.0 multi-task SNP foundation model unifying cross-chip tokenization, hierarchical $O(L)$ LD-window attention with physical and genetic-map $(\Delta\log\text{bp}, \Delta\text{cM})$ relative bias, chip-dropout self-supervised pretraining, and modular heads for genotype imputation, haplotype phasing, global and local ancestry inference, bi-encoder identity-by-descent (IBD) relative search, and non-linear polygenic risk prediction. We further define six quantitative \emph{Challenge Arms} against Beagle~5.4, SHAPEIT5, Gnomix, Neural ADMIXTURE, KING, and LDpred2, alongside a GPL-isolated coalescent simulation pipeline that supports Phase~1 experimentation on $1\text{--}8$ GPUs and scales to biobank-grade corpora.
 \end{abstract}
 
 \input{sections/01_intro}

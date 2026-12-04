@@ -20,6 +20,19 @@ import torch.distributed as dist
 import torch.nn.functional as nnf
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from torch import Tensor, nn
+from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import (
+    CheckpointImpl,
+    apply_activation_checkpointing,
+    checkpoint_wrapper,
+)
+from torch.distributed.fsdp import (
+    CPUOffload,
+    FullStateDictConfig,
+    FullyShardedDataParallel,
+    MixedPrecision,
+    ShardingStrategy,
+    StateDictType,
+)
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
@@ -31,7 +44,12 @@ from genoformer.data.loader import (
 )
 from genoformer.data.tokens import VENDOR_CHIPS, VendorChip
 from genoformer.logger import StructuredLogger
-from genoformer.model.backbone import BackboneOutput, GenoformerBackbone
+from genoformer.model.backbone import (
+    BackboneOutput,
+    GenoformerBackbone,
+    GlobalTransformerBlock,
+    LocalLDTransformerBlock,
+)
 from genoformer.model.checkpoints import (
     CheckpointIntegrityError,
     load_checkpoint,
@@ -46,6 +64,8 @@ from genoformer.telemetry import (
 )
 
 PrecisionMode = Literal["bf16", "fp32"]
+DistributedStrategy = Literal["ddp", "fsdp"]
+FsdpShardingMode = Literal["FULL_SHARD", "SHARD_GRAD_OP", "NO_SHARD"]
 
 
 class GenoformerLossNaNError(RuntimeError):
@@ -69,9 +89,12 @@ class DataSectionConfig(_StrictConfig):
     """Zarr v3 streaming and chip-dropout collator parameters."""
 
     cohort_paths: tuple[Path, ...] = (Path("data/phase1_cohort"),)
+    cohort_uris: tuple[str, ...] = ()
+    s3_endpoint_url: str | None = None
     verify_manifest: bool = True
     batch_size: int = Field(default=8, ge=1)
     num_workers: int = Field(default=4, ge=0)
+    prefetch_factor: int | None = Field(default=2, ge=1)
     window_size: int | None = Field(default=2048, ge=1)
     window_stride: int | None = Field(default=2048, ge=1)
     shuffle_shards: bool = True
@@ -83,8 +106,8 @@ class DataSectionConfig(_StrictConfig):
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> DataSectionConfig:
-        if not self.cohort_paths:
-            raise ValueError("cohort_paths must contain at least one path")
+        if not self.cohort_paths and not self.cohort_uris:
+            raise ValueError("cohort_paths or cohort_uris must contain at least one entry")
         if self.mlm_mask_ratio_min > self.mlm_mask_ratio_max:
             raise ValueError("mlm_mask_ratio_min must be <= mlm_mask_ratio_max")
         if not self.chips:
@@ -93,7 +116,7 @@ class DataSectionConfig(_StrictConfig):
 
 
 class TrainingSectionConfig(_StrictConfig):
-    """Optimizer, schedule, precision, and DDP settings."""
+    """Optimizer, schedule, precision, and DDP/FSDP settings."""
 
     max_steps: int = Field(default=100_000, ge=1)
     warmup_steps: int = Field(default=2000, ge=0)
@@ -104,6 +127,10 @@ class TrainingSectionConfig(_StrictConfig):
     precision: PrecisionMode = "bf16"
     grad_accum_steps: int = Field(default=1, ge=1)
     ddp_find_unused_parameters: bool = False
+    distributed_strategy: DistributedStrategy = "ddp"
+    fsdp_sharding_strategy: FsdpShardingMode = "FULL_SHARD"
+    fsdp_cpu_offload: bool = False
+    activation_checkpointing: bool = False
 
     @model_validator(mode="after")
     def _validate_lr_bounds(self) -> TrainingSectionConfig:
@@ -248,6 +275,25 @@ class Phase1PretrainModel(nn.Module):
         dosage_logits = self.mlm_head(backbone_out.token_states)
         proj = nnf.normalize(self.contrastive_proj(backbone_out.genome_embedding), p=2, dim=-1)
         return backbone_out, dosage_logits, proj
+
+    def forward(
+        self,
+        states: Tensor,
+        chrom_ids: Tensor,
+        positions_bp: Tensor,
+        positions_cm: Tensor,
+        ref_alleles: Tensor,
+        alt_alleles: Tensor,
+    ) -> tuple[BackboneOutput, Tensor, Tensor]:
+        """Forward pass delegating to encode_view so DDP/FSDP hooks execute."""
+        return self.encode_view(
+            states,
+            chrom_ids,
+            positions_bp,
+            positions_cm,
+            ref_alleles,
+            alt_alleles,
+        )
 
 
 def load_train_config(config_path: Path) -> Phase1TrainConfig:
@@ -416,9 +462,69 @@ def _restore_optimizer_tensors(
                 optimizer.state[param] = restored
 
 
+def _apply_activation_checkpointing(model: Phase1PretrainModel) -> None:
+    """Wrap local and global transformer blocks with non-reentrant activation checkpointing."""
+
+    def _check_fn(submodule: nn.Module) -> bool:
+        return isinstance(submodule, (LocalLDTransformerBlock, GlobalTransformerBlock))
+
+    apply_activation_checkpointing(
+        model,
+        checkpoint_wrapper_fn=lambda module: checkpoint_wrapper(
+            module, checkpoint_impl=CheckpointImpl.NO_REENTRANT
+        ),
+        check_fn=_check_fn,
+    )
+
+
+def _wrap_distributed_model(
+    raw_model: Phase1PretrainModel,
+    config: Phase1TrainConfig,
+    ctx: _DistributedContext,
+    logger: StructuredLogger,
+) -> nn.Module:
+    """Wrap model in DDP or FSDP according to training configuration."""
+    if not ctx.is_distributed:
+        return raw_model
+
+    if config.training.distributed_strategy == "fsdp":
+        if ctx.device.type != "cuda":
+            logger.warning(
+                "FSDP requires a CUDA accelerator; falling back to DDP on CPU",
+                extra={"device": str(ctx.device), "rank": ctx.rank},
+            )
+        else:
+            sharding_map: dict[FsdpShardingMode, ShardingStrategy] = {
+                "FULL_SHARD": ShardingStrategy.FULL_SHARD,
+                "SHARD_GRAD_OP": ShardingStrategy.SHARD_GRAD_OP,
+                "NO_SHARD": ShardingStrategy.NO_SHARD,
+            }
+            mixed_precision: MixedPrecision | None = None
+            if config.training.precision == "bf16":
+                mixed_precision = MixedPrecision(
+                    param_dtype=torch.bfloat16,
+                    reduce_dtype=torch.bfloat16,
+                    buffer_dtype=torch.bfloat16,
+                )
+            return FullyShardedDataParallel(
+                raw_model,
+                sharding_strategy=sharding_map[config.training.fsdp_sharding_strategy],
+                cpu_offload=CPUOffload(offload_params=config.training.fsdp_cpu_offload),
+                mixed_precision=mixed_precision,
+                device_id=ctx.local_rank,
+                use_orig_params=True,
+            )
+
+    return DistributedDataParallel(
+        raw_model,
+        device_ids=[ctx.local_rank] if ctx.device.type == "cuda" else None,
+        find_unused_parameters=config.training.ddp_find_unused_parameters,
+    )
+
+
 def _save_training_checkpoint(
     *,
-    model: Phase1PretrainModel,
+    model: nn.Module,
     optimizer: torch.optim.Optimizer,
     checkpoints_root: Path,
     step: int,
@@ -427,25 +533,55 @@ def _save_training_checkpoint(
     rollback_count: int,
     config: Phase1TrainConfig,
     keep_last: int,
+    rank: int = 0,
     logger: StructuredLogger,
-) -> Path:
+) -> Path | None:
     """Save verified safetensors model + optimizer state and prune older checkpoints."""
     ckpt_dir = checkpoints_root / f"step_{step:08d}"
-    save_checkpoint(
-        model,
-        ckpt_dir,
-        step=step,
-        epoch=epoch,
-        config=config.model.model_dump(mode="json"),
-        extra_metadata={
-            "lr_scale": lr_scale,
-            "rollback_count": rollback_count,
-            "run_name": config.run.name,
-        },
-        logger=logger,
-    )
+    if isinstance(model, FullyShardedDataParallel):
+        full_cfg = FullStateDictConfig(offload_to_cpu=True, rank0_only=True)
+        with FullyShardedDataParallel.state_dict_type(
+            model,
+            StateDictType.FULL_STATE_DICT,
+            full_cfg,
+        ):
+            consolidated = model.state_dict()
+        if rank != 0:
+            return None
+        save_checkpoint(
+            consolidated,
+            ckpt_dir,
+            step=step,
+            epoch=epoch,
+            config=config.model.model_dump(mode="json"),
+            extra_metadata={
+                "lr_scale": lr_scale,
+                "rollback_count": rollback_count,
+                "run_name": config.run.name,
+                "distributed_strategy": config.training.distributed_strategy,
+            },
+            logger=logger,
+        )
+    else:
+        if rank != 0:
+            return None
+        target_model = model.module if isinstance(model, DistributedDataParallel) else model
+        save_checkpoint(
+            target_model,
+            ckpt_dir,
+            step=step,
+            epoch=epoch,
+            config=config.model.model_dump(mode="json"),
+            extra_metadata={
+                "lr_scale": lr_scale,
+                "rollback_count": rollback_count,
+                "run_name": config.run.name,
+                "distributed_strategy": config.training.distributed_strategy,
+            },
+            logger=logger,
+        )
     opt_tensors = _extract_optimizer_tensors(optimizer)
-    if opt_tensors:
+    if opt_tensors and not isinstance(model, FullyShardedDataParallel):
         save_checkpoint(
             opt_tensors,
             ckpt_dir / "optimizer",
@@ -476,11 +612,11 @@ def _load_training_checkpoint(
     *,
     ckpt_dir: Path,
     model: Phase1PretrainModel,
-    optimizer: torch.optim.Optimizer,
+    optimizer: torch.optim.Optimizer | None,
     device: torch.device,
     logger: StructuredLogger,
 ) -> tuple[int, int, float]:
-    """Load verified safetensors model and optimizer state from ckpt_dir."""
+    """Load verified safetensors model and optional optimizer state from ckpt_dir."""
     loaded = load_checkpoint(
         ckpt_dir,
         model=model,
@@ -489,17 +625,18 @@ def _load_training_checkpoint(
         verify_sha256=True,
         logger=logger,
     )
-    opt_dir = ckpt_dir / "optimizer"
-    if opt_dir.is_dir():
-        loaded_opt = load_checkpoint(
-            opt_dir,
-            device="cpu",
-            verify_sha256=True,
-            logger=logger,
-        )
-        _restore_optimizer_tensors(optimizer, loaded_opt.tensors, device)
-    else:
-        optimizer.state.clear()
+    if optimizer is not None:
+        opt_dir = ckpt_dir / "optimizer"
+        if opt_dir.is_dir():
+            loaded_opt = load_checkpoint(
+                opt_dir,
+                device="cpu",
+                verify_sha256=True,
+                logger=logger,
+            )
+            _restore_optimizer_tensors(optimizer, loaded_opt.tensors, device)
+        else:
+            optimizer.state.clear()
 
     raw_step = loaded.metadata.get("step", 0)
     raw_epoch = loaded.metadata.get("epoch", 0)
@@ -531,18 +668,14 @@ def _compute_batch_losses(
     mlm_mask_a = torch.as_tensor(batch.view_a.mlm_mask, dtype=torch.bool, device=device)
     probe_mask_a = torch.as_tensor(batch.view_a.probe_mask, dtype=torch.bool, device=device)
 
-    pretrain_mod = cast(
-        Phase1PretrainModel,
-        model.module if isinstance(model, DistributedDataParallel) else model,
-    )
-
     with torch.amp.autocast(
         device_type=device.type,
         dtype=torch.bfloat16,
         enabled=autocast_enabled,
     ):
-        out_a, logits_a, proj_a = pretrain_mod.encode_view(
-            states_a, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+        out_a, logits_a, proj_a = cast(
+            tuple[BackboneOutput, Tensor, Tensor],
+            model(states_a, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles),
         )
         mlm_loss = compute_mlm_loss(logits_a, target_dosage, mlm_mask_a, probe_mask_a)
 
@@ -552,8 +685,9 @@ def _compute_batch_losses(
             states_b = torch.as_tensor(batch.view_b.input_states, dtype=torch.long, device=device)
             mlm_mask_b = torch.as_tensor(batch.view_b.mlm_mask, dtype=torch.bool, device=device)
             probe_mask_b = torch.as_tensor(batch.view_b.probe_mask, dtype=torch.bool, device=device)
-            out_b, logits_b, proj_b = pretrain_mod.encode_view(
-                states_b, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+            out_b, logits_b, proj_b = cast(
+                tuple[BackboneOutput, Tensor, Tensor],
+                model(states_b, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles),
             )
             mlm_loss_b = compute_mlm_loss(logits_b, target_dosage, mlm_mask_b, probe_mask_b)
             mlm_loss = 0.5 * (mlm_loss + mlm_loss_b)
@@ -660,8 +794,13 @@ def run_training(
             }
         )
 
+        cohort_sources: list[Path | str] = (
+            list(config.data.cohort_uris)
+            if config.data.cohort_uris
+            else list(config.data.cohort_paths)
+        )
         dataset = ZarrCohortDataset(
-            list(config.data.cohort_paths),
+            cohort_sources,
             verify_manifest=config.data.verify_manifest,
             window_size=config.data.window_size,
             window_stride=config.data.window_stride,
@@ -684,6 +823,7 @@ def run_training(
             iterable_ds,
             batch_size=config.data.batch_size,
             num_workers=config.data.num_workers,
+            prefetch_factor=config.data.prefetch_factor if config.data.num_workers > 0 else None,
             collate_fn=collator,
             pin_memory=(ctx.device.type == "cuda"),
         )
@@ -691,11 +831,8 @@ def run_training(
         raw_model = (Phase1PretrainModel(config.model, logger=log) if model is None else model).to(
             ctx.device
         )
-        optimizer = torch.optim.AdamW(
-            raw_model.parameters(),
-            lr=config.training.learning_rate,
-            weight_decay=config.training.weight_decay,
-        )
+        if config.training.activation_checkpointing:
+            _apply_activation_checkpointing(raw_model)
 
         step = 0
         epoch = 0
@@ -706,20 +843,17 @@ def run_training(
             step, epoch, lr_scale = _load_training_checkpoint(
                 ckpt_dir=resume_target,
                 model=raw_model,
-                optimizer=optimizer,
+                optimizer=None,
                 device=ctx.device,
                 logger=log,
             )
             last_verified_ckpt = resume_target
 
-        wrapped_model: nn.Module = (
-            DistributedDataParallel(
-                raw_model,
-                device_ids=[ctx.local_rank] if ctx.device.type == "cuda" else None,
-                find_unused_parameters=config.training.ddp_find_unused_parameters,
-            )
-            if ctx.is_distributed
-            else raw_model
+        wrapped_model = _wrap_distributed_model(raw_model, config, ctx, log)
+        optimizer = torch.optim.AdamW(
+            wrapped_model.parameters(),
+            lr=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
         )
 
         autocast_enabled = config.training.precision == "bf16"
@@ -790,7 +924,7 @@ def run_training(
                 for group in optimizer.param_groups:
                     group["lr"] = current_lr
 
-                grad_norm = _compute_total_grad_norm(raw_model)
+                grad_norm = _compute_total_grad_norm(wrapped_model)
                 local_finite = math.isfinite(mean_loss) and math.isfinite(grad_norm)
                 all_finite = _synchronize_finite_flag(local_finite, ctx)
                 step_elapsed = time.perf_counter() - step_start
@@ -852,10 +986,13 @@ def run_training(
                         )
                     continue
 
-                torch.nn.utils.clip_grad_norm_(
-                    raw_model.parameters(),
-                    max_norm=config.training.grad_clip_norm,
-                )
+                if isinstance(wrapped_model, FullyShardedDataParallel):
+                    wrapped_model.clip_grad_norm_(config.training.grad_clip_norm)
+                else:
+                    torch.nn.utils.clip_grad_norm_(
+                        wrapped_model.parameters(),
+                        max_norm=config.training.grad_clip_norm,
+                    )
                 optimizer.step()
                 consecutive_nan = 0
                 step = next_step
@@ -881,19 +1018,21 @@ def run_training(
                     step % config.checkpoint.save_every_steps == 0
                     or step == config.training.max_steps
                 ):
-                    if ctx.rank == 0:
-                        last_verified_ckpt = _save_training_checkpoint(
-                            model=raw_model,
-                            optimizer=optimizer,
-                            checkpoints_root=checkpoints_root,
-                            step=step,
-                            epoch=epoch,
-                            lr_scale=lr_scale,
-                            rollback_count=rollback_count,
-                            config=config,
-                            keep_last=config.checkpoint.keep_last,
-                            logger=log,
-                        )
+                    saved_ckpt = _save_training_checkpoint(
+                        model=wrapped_model,
+                        optimizer=optimizer,
+                        checkpoints_root=checkpoints_root,
+                        step=step,
+                        epoch=epoch,
+                        lr_scale=lr_scale,
+                        rollback_count=rollback_count,
+                        config=config,
+                        keep_last=config.checkpoint.keep_last,
+                        rank=ctx.rank,
+                        logger=log,
+                    )
+                    if saved_ckpt is not None:
+                        last_verified_ckpt = saved_ckpt
                     if ctx.is_distributed:
                         dist.barrier()
                         last_verified_ckpt = _resolve_latest_checkpoint(checkpoints_root, "")

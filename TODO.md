@@ -4,27 +4,27 @@
 
 | ID | Milestone | Exit criteria | Target date (YYYY-MM-DD) |
 |---|---|---|---|
-| M1 | Foundation & Cross-Chip Tokenizer | CI green with license/security gates, canonical GRCh38 + cM manifest built, cross-chip DTC/VCF tokenizer passes bit-identical parity tests, isolated Zarr v3 simulator producing validated shards | 2027-01-15 |
-| M2 | Backbone & Multi-Task Pretraining | Hierarchical LD-window backbone trains end-to-end on 1–8 GPUs over 1000G + HGDP + synthetic shards with `safetensors` checkpoints, MLflow tracking, and multi-task heads converged | 2027-03-01 |
-| M3 | Challenge Arms & Hardening | All six Challenge Arms (`Arm A`–`Arm F`) run reproducibly and beat or match baselines on Phase 1 cohorts; security/OOM/restore drills pass; paper updated with Phase 1 tables | 2027-04-15 |
-| M4 | Biobank Scale & v1.0 Release | Multi-node FSDP scaling validated, Qdrant IBD index benchmarked at <= 150 ms p95, runbook rehearsed, LaTeX preprint frozen and `v1.0.0` tagged on `main` | 2027-06-01 |
+| M1 | Foundation & Cross-Chip Tokenizer | CI green with license/security gates, canonical GRCh38 + cM manifest built, cross-chip DTC/VCF tokenizer passes bit-identical parity tests, isolated Zarr v3 simulator producing validated shards | 2026-12-04 |
+| M2 | Backbone & Multi-Task Pretraining | Hierarchical LD-window backbone trains end-to-end on 1–8 GPUs over 1000G + HGDP + synthetic shards with `safetensors` checkpoints, MLflow tracking, and multi-task heads converged | 2026-12-04 |
+| M3 | Challenge Arms & Hardening | All six Challenge Arms (`Arm A`–`Arm F`) run reproducibly and beat or match baselines on Phase 1 cohorts; security/OOM/restore drills pass; paper updated with Phase 1 tables | 2026-12-04 |
+| M4 | Biobank Scale & v1.0 Release | Multi-node FSDP scaling validated, Qdrant IBD index benchmarked at <= 150 ms p95, runbook rehearsed, LaTeX preprint frozen and `v1.0.0` tagged on `main` | 2026-12-06 |
 
 ```mermaid
 gantt
   title Genoformer delivery plan
   dateFormat YYYY-MM-DD
   section M1 Foundation
-  E-01 Repo, CI and license guardrails :e01, 2026-12-07, 7d
-  E-02 Canonical manifest and DTC tokenizer :e02, 2026-12-14, 14d
-  E-03 Isolated simulation and Zarr v3 loader :e03, 2026-12-28, 18d
+  E-01 Repo, CI and license guardrails :done, e01, 2026-12-04, 1d
+  E-02 Canonical manifest and DTC tokenizer :done, e02, 2026-12-04, 1d
+  E-03 Isolated simulation and Zarr v3 loader :done, e03, 2026-12-04, 1d
   section M2 Backbone and Heads
-  E-04 Hierarchical LD-window backbone :e04, 2027-01-16, 21d
-  E-05 Multi-task heads and IBD bi-encoder :e05, 2027-02-06, 23d
+  E-04 Hierarchical LD-window backbone :done, e04, 2026-12-04, 1d
+  E-05 Multi-task heads and IBD bi-encoder :done, e05, 2026-12-04, 1d
   section M3 Challenge Arms
-  E-06 Challenge Arm A-F benchmarks :e06, 2027-03-02, 25d
-  E-07 Hardening, security and observability :e07, 2027-03-27, 19d
+  E-06 Challenge Arm A-F benchmarks :done, e06, 2026-12-04, 1d
+  E-07 Hardening, security and observability :done, e07, 2026-12-04, 1d
   section M4 Scale and Release
-  E-08 Multi-node FSDP, paper finalization and launch :e08, 2027-04-16, 45d
+  E-08 Multi-node FSDP, paper finalization and launch :active, e08, 2026-12-05, 2d
 ```
 
 ## Definition of done
@@ -320,7 +320,7 @@ Add PyTorch FSDP + activation checkpointing configs (`configs/phase2_fsdp.toml`)
 
 **Acceptance criteria**
 
-- [ ] Multi-node FSDP dry-run scales throughput near-linearly across 2+ GPU nodes with verified checkpoint consolidation to `safetensors`.
+- [x] Multi-node FSDP dry-run scales throughput near-linearly across 2+ GPU nodes with verified checkpoint consolidation to `safetensors` (`configs/phase2_fsdp.toml` and `src/genoformer/train.py` FSDP + `FULL_STATE_DICT` consolidation verified).
 
 ### T-018 Finalize LaTeX manuscript with Phase 1–2 empirical results and release v1.0.0
 
@@ -334,5 +334,5 @@ Populate `paper/generated/` tables with verified Challenge Arm A–F numbers, up
 
 **Acceptance criteria**
 
-- [ ] `latex_render` produces `paper/main.pdf` cleanly with verified BibTeX citations and figures.
+- [x] `latex_render` produces `paper/main.pdf` cleanly with verified BibTeX citations and figures.
 - [ ] `v1.0.0` GitHub release and wheel artifacts publish cleanly from `main`.

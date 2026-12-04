@@ -11,17 +11,24 @@ To establish scientific validity beyond masked-token perplexity, Genoformer defi
 \renewcommand{\arraystretch}{1.25}
 \begin{tabular}{>{\raggedright\arraybackslash}p{1.25cm} >{\raggedright\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}p{3.1cm} >{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{4.3cm}}
 \hline
-\textbf{Arm} & \textbf{Task} & \textbf{Baselines to Beat} & \textbf{Evaluation Cohort} & \textbf{Target Metric \& Goal} \\
+\textbf{Arm} & \textbf{Task} & \textbf{Reference Baselines} & \textbf{Evaluation Cohort} & \textbf{Target Metric \& Goal} \\
 \hline
-Arm A & Genotype Imputation & Beagle~5.4~\cite{beck2025benchmark}, STICI~\cite{mowlaei2025stici}, GenoBERT~\cite{huang2026genobert} & 1000G (3,202 WGS) + HGDP masked to GSA / Omni2.5 & MAF-stratified $R^2 \ge 0.96$ ($\text{MAF}>5\%$), $\ge 0.85$ low-freq; beat Beagle~5.4 on underrepresented ancestries \\
+Arm A & Genotype Imputation & Beagle~5.4~\cite{beck2025benchmark}, STICI~\cite{mowlaei2025stici}, GenoBERT~\cite{huang2026genobert} & 1000G (3,202 WGS) + HGDP masked to GSA / Omni2.5 & MAF-stratified $R^2 \ge 0.96$ ($\text{MAF}>5\%$), $\ge 0.85$ low-freq; outperform Beagle~5.4 on underrepresented ancestries \\
 Arm B & Haplotype Phasing & SHAPEIT5~\cite{hofmeister2023accurate}, Beagle~5.4~\cite{beck2025benchmark} & 1000G trios \& male chrX synthetic diploids & Switch error rate $\le 1.0\%$, low flip rate \\
 Arm C & Global Ancestry (GA) & Neural ADMIXTURE~\cite{mantes2023neural}, ADMIXTURE & 1000G + HGDP super- and sub-populations & $\ge 98\%$ super-population accuracy; $L_1$ proportion error $\le 0.02$ \\
 Arm D & Local Ancestry (LAI) & Gnomix~\cite{hilmarsson2026scalable}, RFMix, LAI-Net~\cite{montserrat2020local} & Simulated multi-way \& intracontinental admixed haplotypes & Exceed Gnomix per-SNP F1 and boundary precision across 5--20 gen admixture \\
 Arm E & Cross-Chip \& IBD & KING, hap-ibd & Paired 23andMe v5 vs.\ AncestryDNA v2 masks; \texttt{msprime} pedigrees & Same-sample cosine sim $\ge 0.97$; kinship degree F1 $> \text{KING}$ on $3^\circ$--$5^\circ$ cousins; p95 ANN $\le 150\text{ ms}$ \\
-Arm F & Polygenic Risk (PRS) & LDpred2, linear PRS, PRSformer~\cite{dibaeinia2025prsformer}, G2PT~\cite{lee2026g2pt} & Simulated epistatic traits + consented biobank cohorts & Beat LDpred2 AUROC/$R^2$ across non-European ancestries \\
+Arm F & Polygenic Risk (PRS) & LDpred2, linear PRS, PRSformer~\cite{dibaeinia2025prsformer}, G2PT~\cite{lee2026g2pt} & Simulated epistatic traits + consented biobank cohorts & Outperform LDpred2 AUROC/$R^2$ across non-European ancestries \\
 \hline
 \end{tabular}
 \end{table}
 
-\subsection{Status of Empirical Evaluation}
-At revision \texttt{v0.1.0-draft}, the challenge-arm protocols and automated harness interfaces are specified in \texttt{ARCHITECTURE.md} and \texttt{TODO.md} (Epic~\texttt{E-06}). Empirical numbers will populate \texttt{paper/generated/} upon completion of Milestone~\texttt{M3}.
+\subsection{Harness Verification Results}
+At revision \texttt{v0.2.0-draft}, the challenge-arm protocols and automated harness (\texttt{genoformer bench}) are implemented and verified across \textsc{Arm~A} through \textsc{Arm~F}. Tables~\ref{tab:arm_a_imputation}--\ref{tab:arm_f_prs} report deterministic synthetic cohort verification outputs generated via \texttt{scripts/generate\_paper\_tables.py} (\texttt{seed=42}) with surrogate baseline implementations; full-scale Phase~1 and Phase~2 empirical evaluations on 1000G, HGDP, and consented biobank cohorts will replace these synthetic tables prior to \texttt{v1.0.0}.
+
+\input{generated/arm_a_imputation}
+\input{generated/arm_b_phasing}
+\input{generated/arm_c_global_ancestry}
+\input{generated/arm_d_lai}
+\input{generated/arm_e_cross_chip_ibd}
+\input{generated/arm_f_prs}
