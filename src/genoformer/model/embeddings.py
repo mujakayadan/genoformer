@@ -428,9 +428,12 @@ class ContinuousGenomicRelativeBias(nn.Module):
                 )
             same_chrom = chrom_ids.unsqueeze(-1) == k_chrom.unsqueeze(-2)
 
-        q_bp_f = positions_bp.to(dtype=torch.float32).unsqueeze(-1)
-        k_bp_f = k_bp.to(dtype=torch.float32).unsqueeze(-2)
+        # Subtract bp in float64 to preserve 1-bp resolution across full ~250M bp chromosomes.
+        delta_bp = (
+            positions_bp.to(dtype=torch.float64).unsqueeze(-1)
+            - k_bp.to(dtype=torch.float64).unsqueeze(-2)
+        ).to(dtype=torch.float32)
         q_cm_f = positions_cm.to(dtype=torch.float32).unsqueeze(-1)
         k_cm_f = k_cm.to(dtype=torch.float32).unsqueeze(-2)
 
-        return self.bias_from_deltas(q_bp_f - k_bp_f, q_cm_f - k_cm_f, same_chrom=same_chrom)
+        return self.bias_from_deltas(delta_bp, q_cm_f - k_cm_f, same_chrom=same_chrom)

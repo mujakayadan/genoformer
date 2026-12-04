@@ -198,11 +198,19 @@ def test_relative_bias_block_slices_and_delta_apis_match() -> None:
     assert block_bias.shape == (batch_size, n_blocks, cfg.n_heads, win_q, win_kv)
     assert torch.isfinite(block_bias).all()
 
-    delta_bp = bp_q.to(torch.float32).unsqueeze(-1) - bp_k.to(torch.float32).unsqueeze(-2)
+    delta_bp = (bp_q.to(torch.float64).unsqueeze(-1) - bp_k.to(torch.float64).unsqueeze(-2)).to(
+        torch.float32
+    )
     delta_cm = cm_q.unsqueeze(-1) - cm_k.unsqueeze(-2)
     same_chrom = chrom_q.unsqueeze(-1) == chrom_k.unsqueeze(-2)
     bias_deltas = rel_bias.bias_from_deltas(delta_bp, delta_cm, same_chrom=same_chrom)
     assert torch.allclose(block_bias, bias_deltas, atol=1e-6)
+
+    # High-bp coordinates (~200M bp) must retain 1-bp precision without float32 cancellation.
+    high_bp = torch.tensor([[200_000_000, 200_000_005]], dtype=torch.long)
+    high_cm = torch.tensor([[150.0, 150.0]], dtype=torch.float32)
+    high_bias = rel_bias(high_bp, high_cm)
+    assert not torch.allclose(high_bias[:, :, 0, 1], high_bias[:, :, 0, 0], atol=1e-6)
 
 
 @pytest.mark.parametrize("missing_ratio", [0.0, 0.5, 0.88, 0.95, 1.0])
