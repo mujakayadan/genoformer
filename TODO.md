@@ -45,6 +45,7 @@ Establish core dependency pinning, CI license/security gates, structured stderr 
 
 ### T-001 Wire typed CLI skeleton and structured stderr logger
 
+- **Issue:** #2
 - **Milestone:** M1
 - **Depends on:** none
 - **Traces:** FR-07, NFR-06, ARCHITECTURE.md §5 Containers & §9 Interfaces
@@ -60,6 +61,7 @@ Create `src/genoformer/logger.py` (structured JSON/text diagnostics to `stderr` 
 
 ### T-002 Add CI license audit and runtime dependency pinning
 
+- **Issue:** #3
 - **Milestone:** M1
 - **Depends on:** T-001
 - **Traces:** NFR-05, ARCHITECTURE.md §10 Security & §16 Open source, ADR-0003
@@ -78,6 +80,7 @@ Build the GRCh38 + T2T-CHM13 canonical biallelic union manifest, vendor chip mas
 
 ### T-003 Build canonical GRCh38 union manifest and cM genetic map loader
 
+- **Issue:** #4
 - **Milestone:** M1
 - **Depends on:** T-002
 - **Traces:** FR-01, NFR-04, ARCHITECTURE.md §8 Data, ADR-0002
@@ -92,6 +95,7 @@ Implement `src/genoformer/manifest/` to assemble the canonical biallelic SNP uni
 
 ### T-004 Implement cross-chip DTC and VCF parser with strand normalization
 
+- **Issue:** #5
 - **Milestone:** M1
 - **Depends on:** T-003
 - **Traces:** FR-01, NFR-04, NFR-05, ARCHITECTURE.md §5 Containers & §10 Threat model (T-004)
@@ -110,6 +114,7 @@ Stand up the isolated `msprime`/`stdpopsim` cohort generator and permissive Zarr
 
 ### T-005 Build isolated offline msprime/stdpopsim Zarr v3 generator
 
+- **Issue:** #6
 - **Milestone:** M1
 - **Depends on:** T-003
 - **Traces:** FR-02, NFR-05, ARCHITECTURE.md §6 Deployment & §10 Threat model, ADR-0003
@@ -124,6 +129,7 @@ Create standalone simulation scripts in `scripts/sim/` (separate environment/pyp
 
 ### T-006 Implement Zarr v3 streaming dataset and dynamic chip-dropout collator
 
+- **Issue:** #7
 - **Milestone:** M1
 - **Depends on:** T-004, T-005
 - **Traces:** FR-03, NFR-03, ARCHITECTURE.md §5 Containers & §12 Scalability, ADR-0006
@@ -142,6 +148,7 @@ Implement the factorized embedding layer, `(Δlog_bp, ΔcM)` relative positional
 
 ### T-007 Implement factorized SNP embeddings and cM relative positional bias
 
+- **Issue:** #8
 - **Milestone:** M2
 - **Depends on:** T-006
 - **Traces:** FR-03, NFR-03, ARCHITECTURE.md §5 Containers, ADR-0002, ADR-0004
@@ -156,6 +163,7 @@ Implement `src/genoformer/model/embeddings.py` combining chromosome, normalized 
 
 ### T-008 Implement local LD-window Neighborhood Attention and safetensors checkpoints
 
+- **Issue:** #9
 - **Milestone:** M2
 - **Depends on:** T-007
 - **Traces:** FR-03, NFR-01, NFR-03, NFR-05, ARCHITECTURE.md §10 Threat model (T-008), ADR-0004
@@ -170,6 +178,7 @@ Implement Stage 1 local Neighborhood Attention (`natten` `0.21.7` on CUDA with p
 
 ### T-009 Add Phase 1 DDP pretraining loop and MLflow + OTel telemetry
 
+- **Issue:** #10
 - **Milestone:** M2
 - **Depends on:** T-008
 - **Traces:** FR-03, NFR-01, NFR-06, ARCHITECTURE.md §7 Runtime flows & §11 Observability
@@ -187,6 +196,7 @@ Attach modular heads for imputation, phasing, global/local ancestry, polygenic r
 
 ### T-010 Implement imputation, phasing, global/local ancestry, and PRS task heads
 
+- **Issue:** #11
 - **Milestone:** M2
 - **Depends on:** T-009
 - **Traces:** FR-04, NFR-02, ARCHITECTURE.md §5 Containers, ADR-0005
@@ -201,6 +211,7 @@ Implement `src/genoformer/model/heads.py` with masked dosage imputation head, he
 
 ### T-011 Build IBD window bi-encoder and Qdrant vector search integration
 
+- **Issue:** #12
 - **Milestone:** M2
 - **Depends on:** T-010
 - **Traces:** FR-05, NFR-02, ARCHITECTURE.md §6 Deployment & §7 Runtime flows, ADR-0005
@@ -219,6 +230,7 @@ Build automated benchmark harnesses comparing Genoformer head-to-head against es
 
 ### T-012 Implement Challenge Arms A & B (Imputation vs. Beagle 5.4/STICI & Phasing vs. SHAPEIT5)
 
+- **Issue:** #13
 - **Milestone:** M3
 - **Depends on:** T-010
 - **Traces:** FR-06, ARCHITECTURE.md §1 Success metrics, ADR-0006
@@ -232,6 +244,7 @@ Implement `src/genoformer/bench/imputation_phasing.py` evaluating MAF-stratified
 
 ### T-013 Implement Challenge Arms C & D (Global Ancestry vs. Neural ADMIXTURE & LAI vs. Gnomix)
 
+- **Issue:** #14
 - **Milestone:** M3
 - **Depends on:** T-010
 - **Traces:** FR-06, ARCHITECTURE.md §10 Threat model (T-013), ADR-0006
@@ -245,6 +258,7 @@ Implement `src/genoformer/bench/ancestry.py` evaluating super-population/sub-pop
 
 ### T-014 Implement Challenge Arms E & F (Cross-Chip IBD & Multi-Ancestry PRS vs. LDpred2)
 
+- **Issue:** #15
 - **Milestone:** M3
 - **Depends on:** T-011
 - **Traces:** FR-06, ARCHITECTURE.md §1 Success metrics, ADR-0006
@@ -262,6 +276,7 @@ Verify performance targets, threat mitigations, observability alerts, and operat
 
 ### T-015 Wire Prometheus metrics, Grafana alert rules, and runbook drills
 
+- **Issue:** #16
 - **Milestone:** M3
 - **Depends on:** T-009, T-011
 - **Traces:** NFR-01, NFR-06, ARCHITECTURE.md §11 Observability & §13 Resilience
@@ -276,6 +291,7 @@ Export Prometheus metrics from training/inference workers, commit alert rule def
 
 ### T-016 Run memory, throughput, and adversarial input hardening suite
 
+- **Issue:** #17
 - **Milestone:** M3
 - **Depends on:** T-004, T-008
 - **Traces:** NFR-02, NFR-03, NFR-05, ARCHITECTURE.md §10 Security & §12 Scalability
@@ -294,6 +310,7 @@ Scale training to 1M+ synthetic/consented genomes, populate empirical paper resu
 
 ### T-017 Enable multi-node PyTorch FSDP and biobank S3 streaming
 
+- **Issue:** #18
 - **Milestone:** M4
 - **Depends on:** T-015, T-016
 - **Traces:** FR-03, NFR-03, ARCHITECTURE.md §6 Deployment & §12 Scalability
@@ -307,6 +324,7 @@ Add PyTorch FSDP + activation checkpointing configs (`configs/phase2_fsdp.toml`)
 
 ### T-018 Finalize LaTeX manuscript with Phase 1–2 empirical results and release v1.0.0
 
+- **Issue:** #19
 - **Milestone:** M4
 - **Depends on:** T-012, T-013, T-014, T-017
 - **Traces:** FR-06, ARCHITECTURE.md §14 Environments and delivery
