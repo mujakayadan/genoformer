@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import math
 import mmap
@@ -12,7 +11,9 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from pathlib import Path
 from types import TracebackType
-from typing import IO, Any, Final, Self, cast
+from typing import IO, Final, Self, cast
+
+import polars as pl
 
 from genoformer.logger import StructuredLogger
 from genoformer.manifest.schema import (
@@ -126,13 +127,6 @@ def _verify_artifact_sha256(
 
 def _sidecar_path(artifact_path: Path) -> Path:
     return Path(f"{artifact_path}.manifest.json")
-
-
-def _import_polars() -> Any:
-    try:
-        return importlib.import_module("polars")
-    except ModuleNotFoundError as exc:
-        raise RuntimeError("polars is required for Parquet/DataFrame manifest operations") from exc
 
 
 def _pack_manifest_buffer(
@@ -725,10 +719,9 @@ class CanonicalManifest:
         )
         return manifest
 
-    def to_polars(self) -> Any:
+    def to_polars(self) -> pl.DataFrame:
         """Convert this manifest to a typed Polars DataFrame with CHIP_MASK columns."""
         self._ensure_open()
-        pl = _import_polars()
 
         loci = [self.lookup_by_index(idx) for idx in range(self.num_loci)]
         data: dict[str, object] = {
@@ -783,7 +776,6 @@ class CanonicalManifest:
         """Load a Parquet manifest via Polars and verify SHA-256 integrity."""
         log = logger or StructuredLogger("genoformer.manifest.store")
         target = validate_input_file(path, max_bytes=max_bytes)
-        pl = _import_polars()
 
         sidecar_data = _verify_artifact_sha256(
             target,

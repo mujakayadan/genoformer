@@ -7,6 +7,7 @@ import struct
 from io import StringIO
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from genoformer.logger import StructuredLogger
@@ -399,3 +400,95 @@ def test_headered_genetic_map_and_store_edge_cases(tmp_path: Path) -> None:
     nan_cm_path.write_bytes(bytes(nan_cm_buf))
     with pytest.raises(ManifestValidationError):
         CanonicalManifest.load_mmap(nan_cm_path, verify_sha256=False)
+
+
+def test_parquet_roundtrip_polars_schema_and_tamper_detection(tmp_path: Path) -> None:
+    builder = ManifestBuilder(_sample_genetic_map())
+    manifest = builder.build(
+        [
+            VariantSource(
+                "1000g",
+                [
+                    RawVariant("1", 202_500, "C", "T", rsid="rs102", af=0.125),
+                    RawVariant("22", 16_500_000, "A", "G"),
+                ],
+            ),
+            VariantSource(
+                "23andme_v5",
+                [RawVariant("1", 202_500, "C", "T", rsid="rs102")],
+                chip_name="23andme_v5",
+            ),
+        ]
+    )
+
+    frame = manifest.to_polars()
+    assert frame.columns == [
+        "locus_id",
+        "chrom",
+        "chrom_idx",
+        "bp_grch38",
+        "cm",
+        "ref",
+        "alt",
+        "rsid",
+        "af",
+        "mask_23andme_v5",
+        "mask_ancestrydna_v2",
+        "mask_ftdna",
+    ]
+    assert frame.schema["bp_grch38"] == pl.UInt32
+    assert frame.schema["mask_ftdna"] == pl.Boolean
+
+    parquet_path = tmp_path / "canonical.parquet"
+    meta = manifest.save_parquet(parquet_path)
+    loaded = CanonicalManifest.load_parquet(parquet_path)
+    assert loaded.content_sha256 == manifest.content_sha256 == meta.content_sha256
+    assert loaded.chip_mask("23andme_v5") == [True, False]
+    assert loaded.lookup_variant("1", 202_500, "C", "T") == manifest.lookup_variant(
+        "1", 202_500, "C", "T"
+    )
+
+    with pytest.raises(ManifestIntegrityError):
+        CanonicalManifest.load_parquet(parquet_path, expected_sha256="0" * 64)
+
+    tampered = bytearray(parquet_path.read_bytes())
+    tampered[len(tampered) // 2] ^= 0xFF
+    parquet_path.write_bytes(bytes(tampered))
+    with pytest.raises(ManifestIntegrityError):
+        CanonicalManifest.load_parquet(parquet_path)
+
+
+def test_load_parquet_rejects_untrusted_row_values(tmp_path: Path) -> None:
+    def write_frame(name: str, **overrides: object) -> Path:
+        row: dict[str, object] = {
+            "chrom": "1",
+            "bp_grch38": 100,
+            "cm": 0.1,
+            "ref": "A",
+            "alt": "G",
+            "rsid": "rs1",
+            "af": 0.2,
+            "mask_ftdna": True,
+        }
+        row.update(overrides)
+        target = tmp_path / name
+        pl.DataFrame({key: [value] for key, value in row.items()}).write_parquet(target)
+        return target
+
+    assert (
+        CanonicalManifest.load_parquet(write_frame("ok.parquet"), verify_sha256=False).num_loci == 1
+    )
+
+    bad_rows: dict[str, dict[str, object]] = {
+        "nan_cm": {"cm": float("nan")},
+        "negative_cm": {"cm": -1.0},
+        "af_out_of_range": {"af": 1.5},
+        "same_alleles": {"alt": "A"},
+        "bad_chrom": {"chrom": "99"},
+        "bad_allele": {"ref": "N"},
+    }
+    for name, overrides in bad_rows.items():
+        with pytest.raises(ManifestValidationError):
+            CanonicalManifest.load_parquet(
+                write_frame(f"{name}.parquet", **overrides), verify_sha256=False
+            )
