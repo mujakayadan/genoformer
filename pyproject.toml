@@ -14,7 +14,12 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    "pydantic>=2.14.4",
+    "typer>=0.29.3",
 ]
+
+[project.scripts]
+genoformer = "genoformer.cli:main"
 
 [dependency-groups]
 dev = [
