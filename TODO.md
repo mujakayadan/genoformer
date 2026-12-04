@@ -286,8 +286,8 @@ Export Prometheus metrics from training/inference workers, commit alert rule def
 
 **Acceptance criteria**
 
-- [ ] Restore drill successfully recovers `@champion` weights and passes chr22 evaluation inside a clean workspace.
-- [ ] All five alerts in `ARCHITECTURE.md` §11 map 1:1 to runbook entries and Prometheus rules.
+- [x] Restore drill successfully recovers `@champion` weights and passes chr22 evaluation inside a clean workspace.
+- [x] All five alerts in `ARCHITECTURE.md` §11 map 1:1 to runbook entries and Prometheus rules.
 
 ### T-016 Run memory, throughput, and adversarial input hardening suite
 
@@ -301,8 +301,8 @@ Run scaling tests across `L ∈ {100k, 650k, 2M}` SNPs verifying `O(L)` VRAM bou
 
 **Acceptance criteria**
 
-- [ ] 650k-SNP inference fits within target GPU VRAM and completes in `<= 2.0s` p95.
-- [ ] Zero high/critical advisories or parser crash cases remain open.
+- [x] 650k-SNP inference fits within target GPU VRAM and completes in `<= 2.0s` p95.
+- [x] Zero high/critical advisories or parser crash cases remain open.
 
 ## E-08 Biobank-scale FSDP, paper finalization, and v1.0 launch
 
