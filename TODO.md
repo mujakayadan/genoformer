@@ -90,8 +90,8 @@ Implement `src/genoformer/manifest/` to assemble the canonical biallelic SNP uni
 
 **Acceptance criteria**
 
-- [ ] Manifest builder is deterministic with SHA-256 verification and fast binary search / memory-mapped lookup.
-- [ ] Unit tests verify monotonic `cM` interpolation across recombination hotspots.
+- [x] Manifest builder is deterministic with SHA-256 verification and fast binary search / memory-mapped lookup.
+- [x] Unit tests verify monotonic `cM` interpolation across recombination hotspots.
 
 ### T-004 Implement cross-chip DTC and VCF parser with strand normalization
 
