@@ -105,8 +105,8 @@ Implement `src/genoformer/tokenizer/` wrapping `snps` (`2.12.1`) for 23andMe (v3
 
 **Acceptance criteria**
 
-- [ ] Tokenizing synthetic 23andMe v5 and AncestryDNA v2 subsets of the same 1000G individual yields identical token values at all overlapping loci.
-- [ ] Fuzz/edge-case tests reject malformed lines, path traversal, and oversized inputs without OOM.
+- [x] Tokenizing synthetic 23andMe v5 and AncestryDNA v2 subsets of the same 1000G individual yields identical token values at all overlapping loci.
+- [x] Fuzz/edge-case tests reject malformed lines, path traversal, and oversized inputs without OOM.
 
 ## E-03 Isolated synthetic cohort simulation and Zarr v3 streaming
 
