@@ -405,7 +405,7 @@ def test_predict_and_ibd_search_execute_end_to_end(
     assert ibd_payload["result"]["n_window_matches"] >= 1
 
 
-def test_bench_executes_imputation_arm_end_to_end(
+def test_bench_executes_all_six_arms_end_to_end(
     tmp_path: Path, capsys: CaptureFixture[str]
 ) -> None:
     ckpt_dir, _ = _build_test_checkpoint(tmp_path)
@@ -416,7 +416,7 @@ def test_bench_executes_imputation_arm_end_to_end(
             "--checkpoint",
             str(ckpt_dir),
             "--arm",
-            "imputation",
+            "all",
             "--output-dir",
             str(out_dir),
             "--seed",
@@ -428,7 +428,15 @@ def test_bench_executes_imputation_arm_end_to_end(
     payload = json.loads(captured.out.strip())
     assert payload["command"] == "bench"
     assert payload["status"] == "ok"
-    assert payload["result"]["arms"][0]["arm"] == "imputation"
+    arm_names = [arm["arm"] for arm in payload["result"]["arms"]]
+    assert arm_names == [
+        "imputation",
+        "phasing",
+        "global-ancestry",
+        "lai",
+        "cross-chip-ibd",
+        "prs",
+    ]
     assert (out_dir / "benchmark_report.json").is_file()
 
 

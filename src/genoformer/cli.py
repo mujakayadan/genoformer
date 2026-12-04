@@ -343,11 +343,15 @@ def _execute_ibd_search(config: IbdSearchConfig, logger: StructuredLogger) -> di
 
 def _execute_bench(config: BenchConfig, logger: StructuredLogger) -> dict[str, object]:
     """Execute Challenge Arm benchmarks via BenchmarkRunner."""
+    from genoformer.bench.ancestry import register_ancestry_arms
     from genoformer.bench.common import BenchmarkContext, BenchmarkRunner, export_json_report
+    from genoformer.bench.ibd_prs import register_ibd_prs_arms
     from genoformer.bench.imputation_phasing import register_imputation_phasing_arms
 
     runner = BenchmarkRunner(logger=logger)
     register_imputation_phasing_arms(runner, logger=logger)
+    register_ancestry_arms(runner, logger=logger)
+    register_ibd_prs_arms(runner)
 
     context = BenchmarkContext(
         checkpoint_path=config.checkpoint_path,
