@@ -1,0 +1,320 @@
+# Genoformer delivery plan
+
+## Milestones
+
+| ID | Milestone | Exit criteria | Target date (YYYY-MM-DD) |
+|---|---|---|---|
+| M1 | Foundation & Cross-Chip Tokenizer | CI green with license/security gates, canonical GRCh38 + cM manifest built, cross-chip DTC/VCF tokenizer passes bit-identical parity tests, isolated Zarr v3 simulator producing validated shards | 2027-01-15 |
+| M2 | Backbone & Multi-Task Pretraining | Hierarchical LD-window backbone trains end-to-end on 1–8 GPUs over 1000G + HGDP + synthetic shards with `safetensors` checkpoints, MLflow tracking, and multi-task heads converged | 2027-03-01 |
+| M3 | Challenge Arms & Hardening | All six Challenge Arms (`Arm A`–`Arm F`) run reproducibly and beat or match baselines on Phase 1 cohorts; security/OOM/restore drills pass; paper updated with Phase 1 tables | 2027-04-15 |
+| M4 | Biobank Scale & v1.0 Release | Multi-node FSDP scaling validated, Qdrant IBD index benchmarked at <= 150 ms p95, runbook rehearsed, LaTeX preprint frozen and `v1.0.0` tagged on `main` | 2027-06-01 |
+
+```mermaid
+gantt
+  title Genoformer delivery plan
+  dateFormat YYYY-MM-DD
+  section M1 Foundation
+  E-01 Repo, CI and license guardrails :e01, 2026-12-07, 7d
+  E-02 Canonical manifest and DTC tokenizer :e02, 2026-12-14, 14d
+  E-03 Isolated simulation and Zarr v3 loader :e03, 2026-12-28, 18d
+  section M2 Backbone and Heads
+  E-04 Hierarchical LD-window backbone :e04, 2027-01-16, 21d
+  E-05 Multi-task heads and IBD bi-encoder :e05, 2027-02-06, 23d
+  section M3 Challenge Arms
+  E-06 Challenge Arm A-F benchmarks :e06, 2027-03-02, 25d
+  E-07 Hardening, security and observability :e07, 2027-03-27, 19d
+  section M4 Scale and Release
+  E-08 Multi-node FSDP, paper finalization and launch :e08, 2027-04-16, 45d
+```
+
+## Definition of done
+
+Every task is done when all of these hold, in addition to its own acceptance criteria:
+
+- [ ] Code, tests, and config changes are merged into `dev` through a reviewed pull request with green CI (`verify` and `pr-policy`).
+- [ ] Unit tests cover new logic; integration tests cover tokenization/model/CLI boundaries (`NFR-04`).
+- [ ] Zero strong-copyleft runtime dependencies (`uv export` license check passes, `NFR-05`).
+- [ ] Metrics, structured stderr diagnostics, and runbook alerts match the new behavior (`NFR-06`).
+- [ ] `ARCHITECTURE.md`, `docs/adr/`, `docs/runbook.md`, and `paper/` match the change.
+- [ ] Security review findings are fixed; no secrets, personal genomic data, or debug artifacts are committed.
+- [ ] The task's acceptance criteria here are checked and the pull request references its issue (`Closes #n`).
+
+## E-01 Repository, CI, and license guardrails
+
+Establish core dependency pinning, CI license/security gates, structured stderr logging, and CLI skeleton (`FR-07`, `NFR-05`, `NFR-06`).
+
+### T-001 Wire typed CLI skeleton and structured stderr logger
+
+- **Milestone:** M1
+- **Depends on:** none
+- **Traces:** FR-07, NFR-06, ARCHITECTURE.md §5 Containers & §9 Interfaces
+- **Estimate:** 1d
+
+Create `src/genoformer/logger.py` (structured JSON/text diagnostics to `stderr` with level, timestamp, and component) and `src/genoformer/cli.py` + `src/genoformer/__main__.py` using `typer` (`0.29.3`) and `pydantic` (`2.14.4`) registering `[project.scripts] genoformer`.
+
+**Acceptance criteria**
+
+- [ ] `uv run genoformer --help` lists `tokenize`, `train`, `predict`, `ibd-search`, and `bench`.
+- [ ] Diagnostics write exclusively to `stderr`; structured output writes to `stdout`.
+- [ ] `uv run ruff check . && uv run ty check && uv run pytest` pass.
+
+### T-002 Add CI license audit and runtime dependency pinning
+
+- **Milestone:** M1
+- **Depends on:** T-001
+- **Traces:** NFR-05, ARCHITECTURE.md §10 Security & §16 Open source, ADR-0003
+- **Estimate:** 1d
+
+Add permissive runtime dependencies (`torch`, `snps`, `cyvcf2`, `polars`, `zarr`, `safetensors`, `pydantic`, `typer`) via `uv add`, commit `uv.lock`, and add a CI step in `.github/workflows/ci.yml` that fails if any strong-copyleft (`GPL`) package appears in the runtime wheel graph.
+
+**Acceptance criteria**
+
+- [ ] `uv lock --check` passes and `pyproject.toml` contains zero GPL dependencies.
+- [ ] CI job verifies runtime package licenses on every PR to `dev`.
+
+## E-02 Canonical manifest and cross-chip DTC tokenizer
+
+Build the GRCh38 + T2T-CHM13 canonical biallelic union manifest, vendor chip masks, and factorized SNP tokenizer (`FR-01`, `NFR-04`, `ADR-0002`).
+
+### T-003 Build canonical GRCh38 union manifest and cM genetic map loader
+
+- **Milestone:** M1
+- **Depends on:** T-002
+- **Traces:** FR-01, NFR-04, ARCHITECTURE.md §8 Data, ADR-0002
+- **Estimate:** 2d
+
+Implement `src/genoformer/manifest/` to assemble the canonical biallelic SNP union panel (1000G common variants + Illumina GSA + OmniExpress probes) with chromosome ID, GRCh38 physical bp, interpolated `cM` recombination distance, and vendor boolean `CHIP_MASK` columns stored in Parquet (`polars`).
+
+**Acceptance criteria**
+
+- [ ] Manifest builder is deterministic with SHA-256 verification and fast binary search / memory-mapped lookup.
+- [ ] Unit tests verify monotonic `cM` interpolation across recombination hotspots.
+
+### T-004 Implement cross-chip DTC and VCF parser with strand normalization
+
+- **Milestone:** M1
+- **Depends on:** T-003
+- **Traces:** FR-01, NFR-04, NFR-05, ARCHITECTURE.md §5 Containers & §10 Threat model (T-004)
+- **Estimate:** 3d
+
+Implement `src/genoformer/tokenizer/` wrapping `snps` (`2.12.1`) for 23andMe (v3/v4/v5), AncestryDNA (v1/v2), and FTDNA files, plus `cyvcf2` (`0.35.1`) for VCF/BCF. Enforce strict boundary validation (size limits, chromosome/allele regex, path checks), GRCh38 liftover, strand flipping, palindromic A/T & C/G allele-frequency disambiguation, and factorized token emission (`[UNPROBED]` vs `[MASK]` vs dosage/phase states).
+
+**Acceptance criteria**
+
+- [ ] Tokenizing synthetic 23andMe v5 and AncestryDNA v2 subsets of the same 1000G individual yields identical token values at all overlapping loci.
+- [ ] Fuzz/edge-case tests reject malformed lines, path traversal, and oversized inputs without OOM.
+
+## E-03 Isolated synthetic cohort simulation and Zarr v3 streaming
+
+Stand up the isolated `msprime`/`stdpopsim` cohort generator and permissive Zarr v3 dataloader (`FR-02`, `FR-03`, `ADR-0003`).
+
+### T-005 Build isolated offline msprime/stdpopsim Zarr v3 generator
+
+- **Milestone:** M1
+- **Depends on:** T-003
+- **Traces:** FR-02, NFR-05, ARCHITECTURE.md §6 Deployment & §10 Threat model, ADR-0003
+- **Estimate:** 3d
+
+Create standalone simulation scripts in `scripts/sim/` (separate environment/pyproject or `uv run --with` invocation, outside `src/genoformer`) using `stdpopsim` (`0.3.0`) and `msprime` (`1.4.5`) to simulate multi-population Out-of-Africa + admixed cohorts with ground-truth phased haplotypes, LAI tracts, and IBD segments, writing versioned `Zarr v3` (`zarr` 3.4.2) shards.
+
+**Acceptance criteria**
+
+- [ ] End-to-end smoke run generates 1,000 synthetic chr22 genomes with verified Zarr v3 schema (`genoformer_zarr_schema = "1.0"`) and SHA-256 manifest.
+- [ ] `src/genoformer` contains zero imports from `msprime` or `stdpopsim`.
+
+### T-006 Implement Zarr v3 streaming dataset and dynamic chip-dropout collator
+
+- **Milestone:** M1
+- **Depends on:** T-004, T-005
+- **Traces:** FR-03, NFR-03, ARCHITECTURE.md §5 Containers & §12 Scalability, ADR-0006
+- **Estimate:** 2d
+
+Implement `src/genoformer/data/loader.py` (`ZarrCohortDataset` and `ChipMaskCollator`) supporting multi-worker streaming from local disk or S3, applying 50–95% random MLM masking combined with structured vendor chip masks (23andMe v5, AncestryDNA v2, FTDNA) and contrastive view pairing.
+
+**Acceptance criteria**
+
+- [ ] Collator emits paired cross-chip views of the same sample with exact ground-truth targets.
+- [ ] Dataloader sustains >= 90% GPU feed utilization on synthetic chr22 benchmark without memory leaks.
+
+## E-04 Hierarchical LD-window Transformer backbone
+
+Implement the factorized embedding layer, `(Δlog_bp, ΔcM)` relative positional bias, local LD-window attention, chromosome-arm aggregator, and `safetensors` checkpointing (`FR-03`, `NFR-03`, `ADR-0004`).
+
+### T-007 Implement factorized SNP embeddings and cM relative positional bias
+
+- **Milestone:** M2
+- **Depends on:** T-006
+- **Traces:** FR-03, NFR-03, ARCHITECTURE.md §5 Containers, ADR-0002, ADR-0004
+- **Estimate:** 2d
+
+Implement `src/genoformer/model/embeddings.py` combining chromosome, normalized physical coordinate, `cM` map position, `ref/alt` allele, and discrete genotype/phase/mask embeddings, plus continuous pairwise `(Δlog_bp, ΔcM)` relative attention bias.
+
+**Acceptance criteria**
+
+- [ ] Forward pass handles arbitrary SNP subset spacings without fixed index assumptions.
+- [ ] Unit tests verify gradient flow and shape invariance across variable missingness ratios.
+
+### T-008 Implement local LD-window Neighborhood Attention and safetensors checkpoints
+
+- **Milestone:** M2
+- **Depends on:** T-007
+- **Traces:** FR-03, NFR-01, NFR-03, NFR-05, ARCHITECTURE.md §10 Threat model (T-008), ADR-0004
+- **Estimate:** 3d
+
+Implement Stage 1 local Neighborhood Attention (`natten` `0.21.7` on CUDA with pure PyTorch SDPA block-local fallback for CPU/non-CUDA hosts), Stage 2 chromosome-arm Perceiver/attention aggregator, and `safetensors` (`0.8.0`) checkpoint save/load with SHA-256 verification.
+
+**Acceptance criteria**
+
+- [ ] Both `natten` and PyTorch fallback paths produce numerically consistent outputs (`atol <= 1e-4` in fp32) on test fixtures.
+- [ ] Model loads/saves strictly via `safetensors` with zero `pickle` usage.
+
+### T-009 Add Phase 1 DDP pretraining loop and MLflow + OTel telemetry
+
+- **Milestone:** M2
+- **Depends on:** T-008
+- **Traces:** FR-03, NFR-01, NFR-06, ARCHITECTURE.md §7 Runtime flows & §11 Observability
+- **Estimate:** 2d
+
+Implement `src/genoformer/train.py` supporting `torchrun` DDP, bf16 mixed precision, cosine LR warmup, periodic `safetensors` checkpointing (`save_every_steps`), `GenoformerLossNaN` automatic recovery checks, and MLflow/Prometheus metric hooks.
+
+**Acceptance criteria**
+
+- [ ] Pretraining smoke run on 1,000 synthetic chr22 genomes converges MLM + contrastive cross-chip loss and resumes cleanly from checkpoint.
+
+## E-05 Multi-task prediction heads and IBD bi-encoder
+
+Attach modular heads for imputation, phasing, global/local ancestry, polygenic risk, and scalable IBD relatedness retrieval (`FR-04`, `FR-05`, `ADR-0005`).
+
+### T-010 Implement imputation, phasing, global/local ancestry, and PRS task heads
+
+- **Milestone:** M2
+- **Depends on:** T-009
+- **Traces:** FR-04, NFR-02, ARCHITECTURE.md §5 Containers, ADR-0005
+- **Estimate:** 3d
+
+Implement `src/genoformer/model/heads.py` with masked dosage imputation head, heterozygous phase orientation head, Dirichlet global ancestry head, per-window local ancestry head (with optional HMM transition smoother), and covariate-conditioned non-linear PRS head with uncertainty-weighted multi-task loss.
+
+**Acceptance criteria**
+
+- [ ] All five heads train jointly in a multi-task smoke test without gradient explosion or NaN.
+- [ ] `genoformer predict` outputs valid imputed VCF/JSON, GA proportions, LAI painting intervals, and PRS scores in `<= 2.0s` p95 on GPU for 650k loci.
+
+### T-011 Build IBD window bi-encoder and Qdrant vector search integration
+
+- **Milestone:** M2
+- **Depends on:** T-010
+- **Traces:** FR-05, NFR-02, ARCHITECTURE.md §6 Deployment & §7 Runtime flows, ADR-0005
+- **Estimate:** 3d
+
+Implement per-`1–2 cM` haplotype window projection producing compact L2-normalized vectors (`~0.5–1.0 MB/genome`), HNSW Qdrant indexing/querying (`genoformer ibd-search`) with local cosine fallback when offline, and pairwise shared-cM segment aggregation.
+
+**Acceptance criteria**
+
+- [ ] Simulated sibling, first-cousin, and third-cousin pairs are retrieved with F1 >= 0.95 against planted `msprime` IBD ground truth.
+- [ ] Qdrant p95 query latency stays `<= 150 ms` on 100k indexed window vectors in integration test.
+
+## E-06 Quantitative Challenge Arms (Arms A–F)
+
+Build automated benchmark harnesses comparing Genoformer head-to-head against established genomic tools and update LaTeX manuscript tables (`FR-06`, `ADR-0006`).
+
+### T-012 Implement Challenge Arms A & B (Imputation vs. Beagle 5.4/STICI & Phasing vs. SHAPEIT5)
+
+- **Milestone:** M3
+- **Depends on:** T-010
+- **Traces:** FR-06, ARCHITECTURE.md §1 Success metrics, ADR-0006
+- **Estimate:** 3d
+
+Implement `src/genoformer/bench/imputation_phasing.py` evaluating MAF-stratified R² and switch/flip error rates on held-out 1000G trios and male chrX synthetic diploids against `Beagle 5.4`, `SHAPEIT5`, and `STICI` baselines.
+
+**Acceptance criteria**
+
+- [ ] Harness emits machine-readable JSON metrics and LaTeX `tabular` snippets in `paper/generated/`.
+
+### T-013 Implement Challenge Arms C & D (Global Ancestry vs. Neural ADMIXTURE & LAI vs. Gnomix)
+
+- **Milestone:** M3
+- **Depends on:** T-010
+- **Traces:** FR-06, ARCHITECTURE.md §10 Threat model (T-013), ADR-0006
+- **Estimate:** 3d
+
+Implement `src/genoformer/bench/ancestry.py` evaluating super-population/sub-population accuracy, Dirichlet L1 error, and per-SNP LAI accuracy across intercontinental and intracontinental admixed simulations against `Neural ADMIXTURE`, `Gnomix`, and `RFMix`.
+
+**Acceptance criteria**
+
+- [ ] Benchmark runs deterministically from fixed seeds and exports comparative LaTeX tables.
+
+### T-014 Implement Challenge Arms E & F (Cross-Chip IBD & Multi-Ancestry PRS vs. LDpred2)
+
+- **Milestone:** M3
+- **Depends on:** T-011
+- **Traces:** FR-06, ARCHITECTURE.md §1 Success metrics, ADR-0006
+- **Estimate:** 3d
+
+Implement `src/genoformer/bench/ibd_prs.py` measuring same-sample 23andMe v5 vs. AncestryDNA v2 representation cosine similarity, kinship degree F1 vs. `KING`, and multi-ancestry PRS AUROC/R² vs. `LDpred2` and linear baselines.
+
+**Acceptance criteria**
+
+- [ ] Automated CI/nightly benchmark gate fails if cross-chip cosine similarity falls below `0.95`.
+
+## E-07 Hardening, security, and observability
+
+Verify performance targets, threat mitigations, observability alerts, and operational resilience before biobank scaling (`NFR-01`–`NFR-06`).
+
+### T-015 Wire Prometheus metrics, Grafana alert rules, and runbook drills
+
+- **Milestone:** M3
+- **Depends on:** T-009, T-011
+- **Traces:** NFR-01, NFR-06, ARCHITECTURE.md §11 Observability & §13 Resilience
+- **Estimate:** 2d
+
+Export Prometheus metrics from training/inference workers, commit alert rule definitions matching `docs/runbook.md` (`GenoformerLossNaN`, `GpuUtilizationLow`, `CrossChipDriftHigh`, `ImputationRegression`, `QdrantIndexLatencyHigh`), and execute a checkpoint restore drill.
+
+**Acceptance criteria**
+
+- [ ] Restore drill successfully recovers `@champion` weights and passes chr22 evaluation inside a clean workspace.
+- [ ] All five alerts in `ARCHITECTURE.md` §11 map 1:1 to runbook entries and Prometheus rules.
+
+### T-016 Run memory, throughput, and adversarial input hardening suite
+
+- **Milestone:** M3
+- **Depends on:** T-004, T-008
+- **Traces:** NFR-02, NFR-03, NFR-05, ARCHITECTURE.md §10 Security & §12 Scalability
+- **Estimate:** 2d
+
+Run scaling tests across `L ∈ {100k, 650k, 2M}` SNPs verifying `O(L)` VRAM bounds, fuzz-test DTC/VCF parsers against malformed inputs, and run security/dependency audits.
+
+**Acceptance criteria**
+
+- [ ] 650k-SNP inference fits within target GPU VRAM and completes in `<= 2.0s` p95.
+- [ ] Zero high/critical advisories or parser crash cases remain open.
+
+## E-08 Biobank-scale FSDP, paper finalization, and v1.0 launch
+
+Scale training to 1M+ synthetic/consented genomes, populate empirical paper results, rehearse launch runbook, and tag `v1.0.0` (`FR-03`, `FR-06`).
+
+### T-017 Enable multi-node PyTorch FSDP and biobank S3 streaming
+
+- **Milestone:** M4
+- **Depends on:** T-015, T-016
+- **Traces:** FR-03, NFR-03, ARCHITECTURE.md §6 Deployment & §12 Scalability
+- **Estimate:** 3d
+
+Add PyTorch FSDP + activation checkpointing configs (`configs/phase2_fsdp.toml`) and multi-node `torchrun` launchers targeting 1M+ synthetic genomes with S3 Zarr v3 prefetching.
+
+**Acceptance criteria**
+
+- [ ] Multi-node FSDP dry-run scales throughput near-linearly across 2+ GPU nodes with verified checkpoint consolidation to `safetensors`.
+
+### T-018 Finalize LaTeX manuscript with Phase 1–2 empirical results and release v1.0.0
+
+- **Milestone:** M4
+- **Depends on:** T-012, T-013, T-014, T-017
+- **Traces:** FR-06, ARCHITECTURE.md §14 Environments and delivery
+- **Estimate:** 3d
+
+Populate `paper/generated/` tables with verified Challenge Arm A–F numbers, update `paper/REVISION.md`, compile `paper/main.pdf` cleanly with zero undefined references, rehearse the release checklist in `docs/runbook.md`, and promote `dev` → `main` to tag `v1.0.0`.
+
+**Acceptance criteria**
+
+- [ ] `latex_render` produces `paper/main.pdf` cleanly with verified BibTeX citations and figures.
+- [ ] `v1.0.0` GitHub release and wheel artifacts publish cleanly from `main`.

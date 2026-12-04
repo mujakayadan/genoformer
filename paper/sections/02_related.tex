@@ -1,0 +1,15 @@
+\section{Related Work and Tokenization Analysis}
+\label{sec:related}
+
+\subsection{Limits of Nucleotide Tokenization for Population Variation}
+Genomic language models (gLMs) predominantly tokenize contiguous reference DNA using overlapping or non-overlapping $k$-mers~\cite{dallatorre2024nucleotide}, Byte-Pair Encoding~\cite{zhou2024dnabert}, single-nucleotide byte streams~\cite{nguyen2023hyenadna}, or adaptive learned chunkers such as MxDNA~\cite{qiao2024model}, EvoLen~\cite{huang2026evolen}, and LDARNet~\cite{ledneva2026ldarnet}. While BPE reduces token count on reference genomes, statistical frequency merging over-allocates vocabulary capacity to repetitive elements and fragments rare variant sites, motivating post-hoc patches such as Mut-BPE~\cite{xu2025modified} and variant-weighted masking in MutBERT~\cite{long2025mutbert}. Crucially, recent systematic evaluations~\cite{feng2025benchmarking,vishniakov2024tokenization,farooq2026transformer} show that nucleotide gLMs focus on local regulatory motifs rather than multi-megabase population haplotype blocks, and cannot ingest sparse array files where $>99.9\%$ of nucleotides are unobserved.
+
+\subsection{SNP-Native Foundation Models and Population Genetics}
+A distinct family of variant-centered transformers operates directly on polymorphic sites:
+\begin{itemize}
+  \item \textbf{Imputation and Phasing:} STICI~\cite{mowlaei2025stici} pairs split transformers with convolutions over LD regions; GenoBERT~\cite{huang2026genobert} tokenizes phased genotypes for reference-free imputation; SNPBag~\cite{xu2025snpbag,xu2025towards} demonstrates that heavy MLM masking ($85\%$--$99\%$) over derived-allele dosage tokens ($0, 1, 2, \text{[MASK]}$) achieves ${\approx}1\%$ switch error on 1000 Genomes phasing and ${\approx}96.88\%$ imputation concordance on Omni2.5 arrays.
+  \item \textbf{Ancestry Deconvolution:} Classical global ancestry (\textsc{ADMIXTURE}) and modern neural autoencoders (Neural ADMIXTURE~\cite{mantes2023neural}) operate on unphased allele vectors, whereas local ancestry inference (LAI) relies on phased haplotype windows in RFMix, LAI-Net~\cite{montserrat2020local}, and Gnomix/Gnofix~\cite{hilmarsson2026scalable}, alongside 23andMe's SVM+pair-HMM pipeline and AncestryDNA's IBD-network SideView phasing.
+  \item \textbf{Polygenic Risk and Selection:} PRSformer~\cite{dibaeinia2025prsformer} proves that local Neighborhood Attention with explicit missing-dosage tokens scales linearly in $L$ across millions of genotypes, while G2PT~\cite{lee2026g2pt}, VADEr~\cite{talwar2025vader}, and Popformer~\cite{zong2026popformer} highlight hierarchical gene-system modeling and relative inter-SNP distance encodings.
+\end{itemize}
+
+Genoformer synthesizes these advances into a single open architecture designed explicitly for \emph{heterogeneous DTC probe masks} and \emph{six unified challenge arms}, accounting for the post-April-2025 public DTC data landscape following the permanent closure of openSNP.

@@ -1,0 +1,35 @@
+\section{System Architecture and Tokenization}
+\label{sec:architecture}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/genoformer_arch.pdf}
+  \caption{End-to-end Genoformer architecture: cross-chip normalization and factorized tokenization feed a two-stage hierarchical LD-window Transformer with $(\Delta\log\text{bp}, \Delta\text{cM})$ relative attention bias, steering five single-genome task heads and a bi-encoder IBD retrieval head across six challenge arms.}
+  \label{fig:arch}
+\end{figure}
+
+\subsection{Cross-Chip Harmonization and Factorized SNP Tokenizer}
+Raw vendor exports (23andMe v3--v5, AncestryDNA v1--v2, FamilyTreeDNA) and population WGS VCFs are mapped onto a canonical GRCh38 biallelic union panel $\mathcal{V}$ augmented with T2T-CHM13 recombination coordinates~\cite{lalli2026chm13}. Strand normalization aligns alleles against the reference forward strand and disambiguates palindromic A/T and C/G sites using reference allele frequencies.
+
+Rather than merging bases into subword strings, each canonical locus $i \in \{1,\dots,L\}$ is represented by a factorized embedding $\mathbf{x}_i \in \mathbb{R}^d$:
+\begin{equation}
+  \mathbf{x}_i = E_{\text{chr}}(c_i) + \phi_{\text{bp}}(\tilde{p}_i) + \phi_{\text{cM}}(g_i) + E_{\text{allele}}(r_i, a_i) + E_{\text{state}}(s_i),
+\end{equation}
+where $c_i$ is chromosome identity, $\tilde{p}_i \in [0,1]$ is normalized physical position, $g_i$ is interpolated centiMorgan genetic position, $(r_i,a_i)$ encodes the reference/alternate base pair, and $s_i$ is a discrete state token from:
+\begin{equation}
+  \mathcal{S} = \{\texttt{0/0},\; \texttt{0/1},\; \texttt{1/1},\; \texttt{0|1},\; \texttt{1|0},\; \texttt{INDEL},\; \texttt{[MASK]},\; \texttt{[UNPROBED]}\}.
+\end{equation}
+Distinguishing \texttt{[UNPROBED]} (loci absent from a specific vendor array such as 23andMe v5 vs.\ AncestryDNA v2) from \texttt{[MASK]} (held-out self-supervised targets) allows the encoder to handle heterogeneous chip masks natively without pre-imputation.
+
+\subsection{Hierarchical $O(L)$ Backbone with Recombination-Aware Bias}
+Because $L \in [4\times 10^5, 6\times 10^6]$ exceeds quadratic attention limits, Genoformer splits processing into two stages (Figure~\ref{fig:arch}):
+\begin{enumerate}
+  \item \textbf{Stage 1 (Local LD-Window Encoder):} Sliding-window Neighborhood Attention with window $w \in [512, 1024]$ SNPs achieves $O(L \cdot w)$ memory complexity~\cite{dibaeinia2025prsformer}. Each attention logit between loci $i,j$ receives a learned continuous bias $B(\log(1 + |p_i - p_j|),\, |g_i - g_j|)$ so attention decays naturally across recombination hotspots rather than assuming uniform token spacing~\cite{zong2026popformer}.
+  \item \textbf{Stage 2 (Chromosome-Arm Aggregator):} Each LD block emits a pooled summary token $\mathbf{z}_b = \text{Pool}([\text{CLS}_{\text{block}}, \mathbf{h}_{b}])$ ($B \approx 1024$ blocks genome-wide), enabling tractable $O(B^2)$ global self-attention for genome-wide admixture proportions and multi-genic epistasis.
+\end{enumerate}
+
+\subsection{Multi-Task Heads and Bi-Encoder IBD Search}
+From shared contextual states, Genoformer branches into five single-genome heads---masked allele dosage imputation, heterozygous phase orientation, Dirichlet global ancestry, per-window local ancestry with a transition smoother, and covariate-conditioned non-linear PRS---plus a \textbf{bi-encoder IBD head}. Fixed $1\text{--}2\text{ cM}$ haplotype windows are projected to L2-normalized embeddings (${\sim}0.5\text{--}1.0\text{ MB}$ per genome) and indexed in an HNSW vector store for $O(\log N)$ cousin/relative candidate retrieval before segment verification.
+
+\subsection{Chip-Dropout Self-Supervised Pretraining}
+During pretraining on synthetic and 1000G/HGDP cohorts, each sample undergoes both high-ratio random MLM masking ($50\%$--$95\%$, following SNPBag~\cite{xu2025snpbag}) and \emph{structured multi-chip dropout}: the same haplotype is simultaneously masked to a 23andMe v5 probe mask and an AncestryDNA v2 probe mask, optimizing masked-genotype reconstruction alongside a cross-chip contrastive invariance objective.
