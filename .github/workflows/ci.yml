@@ -21,11 +21,11 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           enable-cache: true
-      - run: uv sync --locked
+      - run: uv sync --locked --extra train
       - name: Audit runtime dependency licenses
         run: |
           uv lock --check
-          uv run python scripts/check_licenses.py
+          uv run python scripts/check_licenses.py --all-extras
       - run: uv run prek run --all-files --show-diff-on-failure
         env:
           SKIP: no-commit-to-branch

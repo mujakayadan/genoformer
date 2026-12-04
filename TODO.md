@@ -158,8 +158,8 @@ Implement `src/genoformer/model/embeddings.py` combining chromosome, normalized 
 
 **Acceptance criteria**
 
-- [ ] Forward pass handles arbitrary SNP subset spacings without fixed index assumptions.
-- [ ] Unit tests verify gradient flow and shape invariance across variable missingness ratios.
+- [x] Forward pass handles arbitrary SNP subset spacings without fixed index assumptions.
+- [x] Unit tests verify gradient flow and shape invariance across variable missingness ratios.
 
 ### T-008 Implement local LD-window Neighborhood Attention and safetensors checkpoints
 
