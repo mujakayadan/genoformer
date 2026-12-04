@@ -1,0 +1,83 @@
+# Tag vX.Y.Z and publish a GitHub release directly on main from Conventional Commits.
+# Adds no commits to main, keeping dev -> main strictly one-way with no reverse sync PRs.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Explicit semver release tag (e.g. v1.2.3). Leave blank to compute from commits.
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.tag.outputs.release_created }}
+      tag_name: ${{ steps.tag.outputs.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Compute next version and create GitHub release
+        id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPLICIT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          echo "release_created=false" >> "$GITHUB_OUTPUT"
+          echo "tag_name=" >> "$GITHUB_OUTPUT"
+
+          last_tag=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --merged HEAD --sort=-v:refname | head -n1 || true)
+          if [ -n "$EXPLICIT_VERSION" ]; then
+            ver="${EXPLICIT_VERSION#v}"
+            [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Invalid version '$EXPLICIT_VERSION'; expected vX.Y.Z"; exit 1; }
+            next_tag="v${ver}"
+          else
+            base_ver="${last_tag#v}"
+            if [ -z "$base_ver" ]; then
+              base_ver="0.0.0"
+              range="HEAD"
+            else
+              range="${last_tag}..HEAD"
+            fi
+            IFS='.' read -r major minor patch <<< "$base_ver"
+
+            subjects=$(git log "$range" --format='%s')
+            bodies=$(git log "$range" --format='%b')
+            if grep -qE '^[a-z]+(\([^)]+\))?!: ' <<< "$subjects" || grep -qE '^BREAKING[ -]CHANGE: ' <<< "$bodies"; then
+              if [ "$major" -eq 0 ]; then
+                minor=$((minor + 1)); patch=0
+              else
+                major=$((major + 1)); minor=0; patch=0
+              fi
+            elif grep -qE '^feat(\([^)]+\))?: ' <<< "$subjects"; then
+              minor=$((minor + 1)); patch=0
+            elif grep -qE '^(fix|perf|revert)(\([^)]+\))?: ' <<< "$subjects"; then
+              patch=$((patch + 1))
+            else
+              echo "No releasable feat/fix/breaking commits since ${last_tag:-start}."
+              exit 0
+            fi
+            next_tag="v${major}.${minor}.${patch}"
+          fi
+
+          if git rev-parse "refs/tags/${next_tag}" >/dev/null 2>&1; then
+            echo "Tag ${next_tag} already exists."
+            exit 0
+          fi
+
+          notes_args=(--generate-notes)
+          if [ -n "$last_tag" ]; then
+            notes_args+=(--notes-start-tag "$last_tag")
+          fi
+          gh release create "$next_tag" --target "$GITHUB_SHA" --title "$next_tag" "${notes_args[@]}"
+          echo "release_created=true" >> "$GITHUB_OUTPUT"
+          echo "tag_name=${next_tag}" >> "$GITHUB_OUTPUT"

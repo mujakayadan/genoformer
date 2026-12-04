@@ -1,0 +1,22 @@
+# Changes here will be overwritten by Copier. Do not edit manually.
+_commit: v1.14.0
+_src_path: https://github.com/mujakayadan/cursor-ops-plugins.git
+agents:
+- cursor
+- claude
+author_email: ''
+author_name: Muja Kayadan
+description: Multi-task human SNP foundation model and cross-chip tokenizer for imputation,
+    phasing, ancestry, relatedness, and polygenic risk.
+git_lfs: false
+github_ci: true
+initialize_git: true
+install_deps: true
+language: python
+license: Apache-2.0
+mcp_servers:
+- context7
+package_name: genoformer
+project_name: Genoformer
+project_slug: genoformer
+python_profile: package
