@@ -569,45 +569,70 @@ def test_external_canonical_manifest_adapter(tmp_path: Path) -> None:
     """SNPTokenizer consumes @manifest CanonicalManifest interface via CanonicalManifestAdapter."""
 
     class _ExtLocus:
-        def __init__(self) -> None:
-            self.locus_id = 0
-            self.chrom = "1"
-            self.bp_grch38 = 1_000_100
-            self.cm = 1.05
-            self.ref = "A"
-            self.alt = "G"
-            self.rsid: str | None = "rs1001"
-            self.af: float | None = 0.75
+        def __init__(
+            self,
+            locus_id: int,
+            chrom: str,
+            bp_grch38: int,
+            cm: float,
+            ref: str,
+            alt: str,
+            rsid: str | None,
+            af: float | None,
+        ) -> None:
+            self.locus_id = locus_id
+            self.chrom = chrom
+            self.bp_grch38 = bp_grch38
+            self.cm = cm
+            self.ref = ref
+            self.alt = alt
+            self.rsid = rsid
+            self.af = af
 
     class _ExtManifest:
-        num_loci = 1
+        num_loci = 3
         chip_names = ("23andme_v5", "ancestrydna_v2")
 
         def __init__(self) -> None:
-            self._locus = _ExtLocus()
+            self._loci = [
+                _ExtLocus(0, "1", 1_000_100, 1.05, "A", "G", "rs1001a", 0.25),
+                # Multi-allelic second split at same (1, 1_000_100)
+                _ExtLocus(1, "1", 1_000_100, 1.05, "A", "C", "rs1001b", 0.30),
+                # Palindromic A/T with alt_af = 0.15 => ref_af = 0.85
+                _ExtLocus(2, "1", 1_200_300, 1.30, "A", "T", "rs1003", 0.15),
+            ]
 
         def lookup_by_index(self, locus_id: int) -> _ExtLocus:
-            assert locus_id == 0
-            return self._locus
+            return self._loci[locus_id]
 
-        def lookup_by_position(self, chrom: str, bp_grch38: int) -> _ExtLocus | None:
-            if (chrom, bp_grch38) == ("1", 1_000_100):
-                return self._locus
-            return None
+        def lookup_by_position(self, chrom: str, bp_grch38: int) -> list[_ExtLocus]:
+            return [loc for loc in self._loci if (loc.chrom, loc.bp_grch38) == (chrom, bp_grch38)]
 
         def lookup_by_rsid(self, rsid: str) -> _ExtLocus | None:
-            if rsid == "rs1001":
-                return self._locus
+            for loc in self._loci:
+                if loc.rsid == rsid:
+                    return loc
             return None
 
         def has_chip_probe(self, locus_id: int, chip_name: str) -> bool:
-            return locus_id == 0 and chip_name == "23andme_v5"
+            return chip_name == "23andme_v5" and locus_id in {0, 1, 2}
 
     dtc_path = tmp_path / "ext_23.txt"
-    dtc_path.write_text("# 23andMe GRCh38\nrs1001\t1\t1000100\tAG\n", encoding="utf-8")
+    dtc_path.write_text(
+        "# 23andMe GRCh38\n"
+        "rs1001b\t1\t1000100\tAC\n"
+        # Minus-strand TT with observed_ref_af=0.14 matches 1 - ref_af (1 - 0.85 = 0.15) -> flips to AA (0/0)
+        "rs1003\t1\t1200300\tTT\n",
+        encoding="utf-8",
+    )
     tokenizer = SNPTokenizer(_ExtManifest())
-    tokens = tokenizer.encode_dtc(dtc_path)
-    assert len(tokens) == 1
-    assert tokens.states == (int(StateToken.HET_UNPHASED),)
-    assert tokens.bp == (1_000_100,)
-    assert tokens.cm == (1.05,)
+    tokens = tokenizer.encode_dtc(dtc_path, observed_ref_afs={"rs1003": 0.14})
+    assert len(tokens) == 3
+    assert tokens.states == (
+        int(StateToken.UNPROBED),
+        int(StateToken.HET_UNPHASED),
+        int(StateToken.HOM_REF),
+    )
+    assert tokens.stats.strand_flipped_loci == 1
+    assert tokens.bp == (1_000_100, 1_000_100, 1_200_300)
+    assert tokens.cm == (1.05, 1.05, 1.30)

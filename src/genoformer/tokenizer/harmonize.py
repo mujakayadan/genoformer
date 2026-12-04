@@ -32,6 +32,8 @@ class ManifestProtocol(Protocol):
 
     def get_by_coord(self, chrom: str, bp: int) -> CanonicalLocus | None: ...
 
+    def get_all_by_coord(self, chrom: str, bp: int) -> Sequence[CanonicalLocus]: ...
+
     def get_by_rsid(self, rsid: str) -> CanonicalLocus | None: ...
 
     def loci(self) -> Sequence[CanonicalLocus]: ...
@@ -102,7 +104,8 @@ def _convert_external_locus(
         ref=ext.ref.upper(),
         alt=ext.alt.upper(),
         rsid=ext.rsid if ext.rsid else ".",
-        ref_af=0.5 if ext.af is None else float(ext.af),
+        # CanonicalLocus.af stores alternate allele frequency; ref_af is 1 - af.
+        ref_af=0.5 if ext.af is None else 1.0 - float(ext.af),
         chip_masks=chip_masks,
     )
 
@@ -117,16 +120,19 @@ class CanonicalManifestAdapter:
     def __len__(self) -> int:
         return int(self._external.num_loci)
 
-    def get_by_coord(self, chrom: str, bp: int) -> CanonicalLocus | None:
-        """Look up a canonical locus by normalized chromosome and GRCh38 bp."""
+    def get_all_by_coord(self, chrom: str, bp: int) -> Sequence[CanonicalLocus]:
+        """Return all canonical loci at (chrom, GRCh38 bp), including multi-allelic splits."""
         found = self._external.lookup_by_position(chrom, bp)
         if found is None:
-            return None
+            return ()
         if isinstance(found, Sequence):
-            if not found:
-                return None
-            return _convert_external_locus(found[0], self._external)
-        return _convert_external_locus(found, self._external)
+            return tuple(_convert_external_locus(item, self._external) for item in found)
+        return (_convert_external_locus(found, self._external),)
+
+    def get_by_coord(self, chrom: str, bp: int) -> CanonicalLocus | None:
+        """Look up the first canonical locus by normalized chromosome and GRCh38 bp."""
+        candidates = self.get_all_by_coord(chrom, bp)
+        return candidates[0] if candidates else None
 
     def get_by_rsid(self, rsid: str) -> CanonicalLocus | None:
         """Look up a canonical locus by rsID."""
@@ -167,7 +173,7 @@ class InMemoryManifest:
             key=lambda item: (CHROM_TO_ID[item.chrom], item.bp, item.ref, item.alt),
         )
         reindexed: list[CanonicalLocus] = []
-        self._by_coord: dict[tuple[str, int], CanonicalLocus] = {}
+        self._by_coord: dict[tuple[str, int], list[CanonicalLocus]] = {}
         self._by_rsid: dict[str, CanonicalLocus] = {}
 
         for idx, item in enumerate(sorted_raw):
@@ -183,7 +189,7 @@ class InMemoryManifest:
                 chip_masks=dict(item.chip_masks),
             )
             reindexed.append(canonical)
-            self._by_coord[(canonical.chrom, canonical.bp)] = canonical
+            self._by_coord.setdefault((canonical.chrom, canonical.bp), []).append(canonical)
             if canonical.rsid and canonical.rsid != ".":
                 self._by_rsid[canonical.rsid] = canonical
 
@@ -192,9 +198,14 @@ class InMemoryManifest:
     def __len__(self) -> int:
         return len(self._loci)
 
+    def get_all_by_coord(self, chrom: str, bp: int) -> Sequence[CanonicalLocus]:
+        """Return all canonical loci at (chrom, GRCh38 bp)."""
+        return tuple(self._by_coord.get((chrom, bp), ()))
+
     def get_by_coord(self, chrom: str, bp: int) -> CanonicalLocus | None:
         """Look up a canonical locus by normalized chromosome and GRCh38 bp."""
-        return self._by_coord.get((chrom, bp))
+        matches = self._by_coord.get((chrom, bp))
+        return matches[0] if matches else None
 
     def get_by_rsid(self, rsid: str) -> CanonicalLocus | None:
         """Look up a canonical locus by rsID."""
@@ -234,6 +245,32 @@ class LiftoverMap:
         return self.coord_map.get((chrom, pos))
 
 
+def _select_candidate_locus(
+    call: RawVariantCall,
+    candidates: Sequence[CanonicalLocus],
+) -> CanonicalLocus | None:
+    """Pick the matching biallelic locus when multiple variants share a coordinate."""
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+
+    if call.rsid != ".":
+        for cand in candidates:
+            if cand.rsid == call.rsid:
+                return cand
+
+    # Match by alleles (direct or reverse-complement) for VCF or DTC observations.
+    obs_bases = {a for a in call.alleles if a not in {"-", "0", "*"}}
+    if obs_bases:
+        for cand in candidates:
+            canon_pair = {cand.ref, cand.alt}
+            comp_pair = {complement_allele(cand.ref), complement_allele(cand.alt)}
+            if obs_bases <= canon_pair or obs_bases <= comp_pair:
+                return cand
+    return candidates[0]
+
+
 def _resolve_canonical_locus(
     call: RawVariantCall,
     source_build: str,
@@ -245,18 +282,20 @@ def _resolve_canonical_locus(
         if liftover is not None:
             lifted = liftover.lift(call.chrom, call.pos)
             if lifted is not None:
-                by_lifted = manifest.get_by_coord(lifted[0], lifted[1])
-                if by_lifted is not None:
-                    return by_lifted, True
+                candidates = manifest.get_all_by_coord(lifted[0], lifted[1])
+                matched = _select_candidate_locus(call, candidates)
+                if matched is not None:
+                    return matched, True
         if call.rsid != ".":
             by_rsid = manifest.get_by_rsid(call.rsid)
             if by_rsid is not None:
                 return by_rsid, True
         return None, False
 
-    by_coord = manifest.get_by_coord(call.chrom, call.pos)
-    if by_coord is not None:
-        return by_coord, False
+    candidates = manifest.get_all_by_coord(call.chrom, call.pos)
+    matched = _select_candidate_locus(call, candidates)
+    if matched is not None:
+        return matched, False
     if call.rsid != ".":
         return manifest.get_by_rsid(call.rsid), False
     return None, False
