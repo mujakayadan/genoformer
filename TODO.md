@@ -254,7 +254,7 @@ Implement `src/genoformer/bench/ancestry.py` evaluating super-population/sub-pop
 
 **Acceptance criteria**
 
-- [ ] Benchmark runs deterministically from fixed seeds and exports comparative LaTeX tables.
+- [x] Benchmark runs deterministically from fixed seeds and exports comparative LaTeX tables.
 
 ### T-014 Implement Challenge Arms E & F (Cross-Chip IBD & Multi-Ancestry PRS vs. LDpred2)
 
