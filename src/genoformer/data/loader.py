@@ -3,39 +3,45 @@
 from __future__ import annotations
 
 import hashlib
-import math
 import random
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+import zarr
+from numpy.typing import NDArray
+
 from genoformer.data.tokens import (
+    PHASE_IGNORE_INDEX,
+    STATE_HET_01,
+    STATE_HET_10,
+    STATE_HET_UNPHASED,
+    STATE_HOM_ALT,
+    STATE_HOM_REF,
     STATE_MASK,
     STATE_UNPROBED,
     VENDOR_CHIPS,
     VendorChip,
-    encode_phase_orientation,
-    encode_phased_state,
-    encode_unphased_state,
 )
 from genoformer.data.zarr_v3 import (
-    SUPPORTED_ZARR_SCHEMA,
-    ZarrV3Group,
+    is_remote_uri,
+    open_cohort_shard,
+    open_zarr_array,
+    read_group_subarray,
     verify_cohort_manifest,
 )
 from genoformer.logger import StructuredLogger
 
 
-def _validate_source_path(raw_path: Path | str) -> Path:
-    """Validate a cohort or shard path at the dataset boundary."""
+def _validate_source_entry(raw_path: Path | str) -> Path | str:
+    """Validate a local path or remote URI at the dataset boundary."""
     text = str(raw_path)
     if not text.strip() or "\x00" in text:
         raise ValueError("Dataset path must be non-empty and free of null bytes")
-    if text.startswith("s3://"):
-        raise NotImplementedError(
-            "Remote s3:// Zarr streaming requires the zarr fsspec store backend"
-        )
+    if is_remote_uri(raw_path):
+        return text
     path = Path(raw_path)
     if not path.exists():
         raise FileNotFoundError(f"Cohort or shard path does not exist: {path}")
@@ -60,17 +66,17 @@ class CohortSample:
 
     sample_id: str
     shard_id: str
-    chromosomes: list[int]
-    positions_bp: list[int]
-    positions_cm: list[float]
-    ref_alleles: list[int]
-    alt_alleles: list[int]
-    hap0: list[int]
-    hap1: list[int]
-    lai_hap0: list[int]
-    lai_hap1: list[int]
-    global_ancestry: list[float]
-    chip_masks: dict[str, list[bool]]
+    chromosomes: NDArray[np.uint8]
+    positions_bp: NDArray[np.int64]
+    positions_cm: NDArray[np.float32]
+    ref_alleles: NDArray[np.uint8]
+    alt_alleles: NDArray[np.uint8]
+    hap0: NDArray[np.uint8]
+    hap1: NDArray[np.uint8]
+    lai_hap0: NDArray[np.uint8]
+    lai_hap1: NDArray[np.uint8]
+    global_ancestry: NDArray[np.float32]
+    chip_masks: dict[str, NDArray[np.bool_]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,9 +84,9 @@ class MaskedView:
     """One masked vendor-chip view emitted by ChipMaskCollator."""
 
     chip_name: str
-    input_states: list[list[int]]
-    probe_mask: list[list[bool]]
-    mlm_mask: list[list[bool]]
+    input_states: NDArray[np.int64]
+    probe_mask: NDArray[np.bool_]
+    mlm_mask: NDArray[np.bool_]
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,23 +96,23 @@ class CollatedBatch:
     sample_ids: list[str]
     view_a: MaskedView
     view_b: MaskedView | None
-    chromosomes: list[list[int]]
-    positions_bp: list[list[int]]
-    positions_cm: list[list[float]]
-    ref_alleles: list[list[int]]
-    alt_alleles: list[list[int]]
-    target_dosage: list[list[int]]
-    target_phase: list[list[int]]
-    target_states: list[list[int]]
-    lai_tracts: list[list[list[int]]]
-    global_ancestry: list[list[float]]
+    chromosomes: NDArray[np.uint8]
+    positions_bp: NDArray[np.int64]
+    positions_cm: NDArray[np.float32]
+    ref_alleles: NDArray[np.uint8]
+    alt_alleles: NDArray[np.uint8]
+    target_dosage: NDArray[np.int64]
+    target_phase: NDArray[np.int64]
+    target_states: NDArray[np.int64]
+    lai_tracts: NDArray[np.int64]
+    global_ancestry: NDArray[np.float32]
 
 
 @dataclass(frozen=True, slots=True)
 class _ShardMeta:
     """Validated metadata for one Zarr v3 cohort shard."""
 
-    path: Path
+    location: Path | str
     shard_id: str
     n_samples: int
     n_loci: int
@@ -121,6 +127,7 @@ class ZarrCohortDataset:
         source: Path | str | Sequence[Path | str],
         *,
         verify_manifest: bool = True,
+        storage_options: Mapping[str, object] | None = None,
         window_size: int | None = None,
         window_stride: int | None = None,
         shuffle_shards: bool = False,
@@ -136,6 +143,7 @@ class ZarrCohortDataset:
         self.window_stride = window_size if window_stride is None else window_stride
         self.shuffle_shards = shuffle_shards
         self.seed = seed
+        self._storage_options = None if storage_options is None else dict(storage_options)
         self._epoch = 0
         self._logger = StructuredLogger("genoformer.data") if logger is None else logger
 
@@ -158,37 +166,36 @@ class ZarrCohortDataset:
         if not raw_sources:
             raise ValueError("Dataset source list must not be empty")
 
-        shard_paths: list[Path] = []
+        shard_locations: list[Path | str] = []
         for entry in raw_sources:
-            path = _validate_source_path(entry)
-            if (path / "zarr.json").is_file():
-                shard_paths.append(path)
-            elif path.is_dir():
-                if verify_manifest and (path / "manifest.json").is_file():
-                    verify_cohort_manifest(path)
-                found = sorted(p for p in path.iterdir() if p.is_dir() and p.name.endswith(".zarr"))
-                shard_paths.extend(found)
+            validated = _validate_source_entry(entry)
+            if isinstance(validated, str) or (validated / "zarr.json").is_file():
+                shard_locations.append(validated)
+            elif validated.is_dir():
+                if verify_manifest and (validated / "manifest.json").is_file():
+                    verify_cohort_manifest(validated)
+                found = sorted(
+                    p for p in validated.iterdir() if p.is_dir() and p.name.endswith(".zarr")
+                )
+                shard_locations.extend(found)
             else:
-                raise ValueError(f"Path is neither a Zarr shard nor a cohort directory: {path}")
+                raise ValueError(
+                    f"Path is neither a Zarr shard nor a cohort directory: {validated}"
+                )
 
         shards: list[_ShardMeta] = []
-        for shard_path in shard_paths:
-            group = ZarrV3Group.open(shard_path)
-            schema = group.attributes.get("genoformer_zarr_schema")
-            if schema != SUPPORTED_ZARR_SCHEMA:
+        for location in shard_locations:
+            group = open_cohort_shard(location, storage_options=self._storage_options)
+            hap_arr = open_zarr_array(group, "haplotypes")
+            if hap_arr.ndim != 3 or hap_arr.shape[2] != 2:
                 raise ValueError(
-                    f"Shard {shard_path} has schema {schema!r}; expected {SUPPORTED_ZARR_SCHEMA!r}"
-                )
-            hap_arr = group.open_array("haplotypes")
-            if len(hap_arr.shape) != 3 or hap_arr.shape[2] != 2:
-                raise ValueError(
-                    f"Shard {shard_path} haplotypes must have shape (N, L, 2), got {hap_arr.shape}"
+                    f"Shard {location} haplotypes must have shape (N, L, 2), got {hap_arr.shape}"
                 )
             n_samples, n_loci, _ = hap_arr.shape
-            lai_arr = group.open_array("lai_tracts")
+            lai_arr = open_zarr_array(group, "lai_tracts")
             if lai_arr.shape != (n_samples, n_loci, 2):
                 raise ValueError(
-                    f"Shard {shard_path} lai_tracts shape {lai_arr.shape} != {(n_samples, n_loci, 2)}"
+                    f"Shard {location} lai_tracts shape {lai_arr.shape} != {(n_samples, n_loci, 2)}"
                 )
             for vec_name in (
                 "chromosomes",
@@ -197,25 +204,30 @@ class ZarrCohortDataset:
                 "ref_alleles",
                 "alt_alleles",
             ):
-                vec_arr = group.open_array(vec_name)
+                vec_arr = open_zarr_array(group, vec_name)
                 if vec_arr.shape != (n_loci,):
                     raise ValueError(
-                        f"Shard {shard_path} {vec_name} shape {vec_arr.shape} != {(n_loci,)}"
+                        f"Shard {location} {vec_name} shape {vec_arr.shape} != {(n_loci,)}"
                     )
-            ga_arr = group.open_array("global_ancestry")
-            if len(ga_arr.shape) != 2 or ga_arr.shape[0] != n_samples:
+            ga_arr = open_zarr_array(group, "global_ancestry")
+            if ga_arr.ndim != 2 or ga_arr.shape[0] != n_samples:
                 raise ValueError(
-                    f"Shard {shard_path} global_ancestry must have shape ({n_samples}, K), got {ga_arr.shape}"
+                    f"Shard {location} global_ancestry must have shape ({n_samples}, K), got {ga_arr.shape}"
                 )
             n_pops = ga_arr.shape[1]
-            shard_id = str(group.attributes.get("shard_id", shard_path.stem))
+            default_id = (
+                location.rsplit("/", 1)[-1].removesuffix(".zarr")
+                if isinstance(location, str)
+                else location.stem
+            )
+            shard_id = str(group.attrs.get("shard_id", default_id))
             shards.append(
                 _ShardMeta(
-                    path=shard_path,
+                    location=location,
                     shard_id=shard_id,
-                    n_samples=n_samples,
-                    n_loci=n_loci,
-                    n_pops=n_pops,
+                    n_samples=int(n_samples),
+                    n_loci=int(n_loci),
+                    n_pops=int(n_pops),
                 )
             )
         return shards
@@ -270,31 +282,36 @@ class ZarrCohortDataset:
 
         global_sample_idx = 0
         for shard in ordered_shards:
-            group = ZarrV3Group.open(shard.path)
-            chroms = [int(v) for v in group.open_array("chromosomes").read_all()]
-            pos_bp = [int(v) for v in group.open_array("positions_bp").read_all()]
-            pos_cm = [float(v) for v in group.open_array("positions_cm").read_all()]
-            if not all(math.isfinite(val) for val in pos_cm):
-                raise ValueError(f"Shard {shard.path} contains non-finite positions_cm")
-            ref_a = [int(v) for v in group.open_array("ref_alleles").read_all()]
-            alt_a = [int(v) for v in group.open_array("alt_alleles").read_all()]
+            group = open_cohort_shard(shard.location, storage_options=self._storage_options)
+            chroms = np.asarray(open_zarr_array(group, "chromosomes")[:], dtype=np.uint8)
+            pos_bp = np.asarray(open_zarr_array(group, "positions_bp")[:], dtype=np.int64)
+            pos_cm = np.asarray(open_zarr_array(group, "positions_cm")[:], dtype=np.float32)
+            if not bool(np.all(np.isfinite(pos_cm))):
+                raise ValueError(f"Shard {shard.location} contains non-finite positions_cm")
+            ref_a = np.asarray(open_zarr_array(group, "ref_alleles")[:], dtype=np.uint8)
+            alt_a = np.asarray(open_zarr_array(group, "alt_alleles")[:], dtype=np.uint8)
 
-            chip_masks: dict[str, list[bool]] = {}
-            if group.has_child("chip_masks"):
-                mask_group = group.open_group("chip_masks")
+            chip_masks: dict[str, NDArray[np.bool_]] = {}
+            mask_group = read_group_subarray(group, "chip_masks")
+            if mask_group is not None:
                 for vendor in VENDOR_CHIPS:
-                    if mask_group.has_child(vendor):
-                        raw_mask = mask_group.open_array(vendor).read_all()
-                        chip_masks[vendor] = [bool(v) for v in raw_mask]
+                    if vendor in mask_group:
+                        raw_mask = np.asarray(
+                            open_zarr_array(mask_group, vendor)[:], dtype=np.bool_
+                        )
+                        if raw_mask.shape != (shard.n_loci,):
+                            raise ValueError(
+                                f"Shard {shard.location} chip_masks/{vendor} shape {raw_mask.shape} != {(shard.n_loci,)}"
+                            )
+                        chip_masks[vendor] = raw_mask
 
-            hap_arr = group.open_array("haplotypes")
-            lai_arr = group.open_array("lai_tracts")
-            ga_arr = group.open_array("global_ancestry")
+            hap_arr = open_zarr_array(group, "haplotypes")
+            lai_arr = open_zarr_array(group, "lai_tracts")
+            ga_arr = open_zarr_array(group, "global_ancestry")
             windows = self._window_slices(shard.n_loci)
 
             for batch_start in range(0, shard.n_samples, row_chunk_size):
                 batch_end = min(shard.n_samples, batch_start + row_chunk_size)
-                # Skip reading chunk if no sample in this row batch belongs to this worker
                 worker_rows = [
                     row_idx
                     for row_idx in range(batch_start, batch_end)
@@ -304,29 +321,17 @@ class ZarrCohortDataset:
                     global_sample_idx += batch_end - batch_start
                     continue
 
-                hap_block = hap_arr.read_axis0_slice(batch_start, batch_end)
-                lai_block = lai_arr.read_axis0_slice(batch_start, batch_end)
-                ga_block = ga_arr.read_axis0_slice(batch_start, batch_end)
-                row_stride = shard.n_loci * 2
+                hap_block = np.asarray(hap_arr[batch_start:batch_end], dtype=np.uint8)
+                lai_block = np.asarray(lai_arr[batch_start:batch_end], dtype=np.uint8)
+                ga_block = np.asarray(ga_arr[batch_start:batch_end], dtype=np.float32)
 
                 for row_idx in worker_rows:
                     local_row = row_idx - batch_start
-                    hap_offset = local_row * row_stride
-                    ga_offset = local_row * shard.n_pops
-                    ga_vals = [float(v) for v in ga_block[ga_offset : ga_offset + shard.n_pops]]
+                    ga_vals = ga_block[local_row]
+                    row_hap = hap_block[local_row]
+                    row_lai = lai_block[local_row]
 
                     for w_idx, (w_start, w_end) in enumerate(windows):
-                        h0: list[int] = []
-                        h1: list[int] = []
-                        l0: list[int] = []
-                        l1: list[int] = []
-                        for locus in range(w_start, w_end):
-                            base = hap_offset + locus * 2
-                            h0.append(int(hap_block[base]))
-                            h1.append(int(hap_block[base + 1]))
-                            l0.append(int(lai_block[base]))
-                            l1.append(int(lai_block[base + 1]))
-
                         window_masks = {
                             vendor: mask_vals[w_start:w_end]
                             for vendor, mask_vals in chip_masks.items()
@@ -340,10 +345,10 @@ class ZarrCohortDataset:
                             positions_cm=pos_cm[w_start:w_end],
                             ref_alleles=ref_a[w_start:w_end],
                             alt_alleles=alt_a[w_start:w_end],
-                            hap0=h0,
-                            hap1=h1,
-                            lai_hap0=l0,
-                            lai_hap1=l1,
+                            hap0=row_hap[w_start:w_end, 0],
+                            hap1=row_hap[w_start:w_end, 1],
+                            lai_hap0=row_lai[w_start:w_end, 0],
+                            lai_hap1=row_lai[w_start:w_end, 1],
                             global_ancestry=ga_vals,
                             chip_masks=window_masks,
                         )
@@ -357,9 +362,9 @@ class ZarrCohortDataset:
 
 def _fallback_chip_mask(
     chip_name: str,
-    chromosomes: Sequence[int],
-    positions_bp: Sequence[int],
-) -> list[bool]:
+    chromosomes: NDArray[np.uint8],
+    positions_bp: NDArray[np.int64],
+) -> NDArray[np.bool_]:
     """Derive a deterministic synthetic vendor probe mask when absent from shard."""
     modulus = 10
     accepted: dict[str, set[int]] = {
@@ -368,17 +373,47 @@ def _fallback_chip_mask(
         "ftdna": {0, 3, 4, 7, 9},
     }
     buckets = accepted.get(chip_name, {0, 1, 2, 3, 4})
-    mask: list[bool] = []
-    for chrom, bp in zip(chromosomes, positions_bp, strict=True):
+    mask = np.zeros(len(positions_bp), dtype=np.bool_)
+    for idx, (chrom, bp) in enumerate(
+        zip(chromosomes.tolist(), positions_bp.tolist(), strict=True)
+    ):
         digest = hashlib.blake2b(
             f"{chip_name}:{chrom}:{bp}".encode("ascii"),
             digest_size=2,
         ).digest()
-        bucket = int.from_bytes(digest, "little") % modulus
-        mask.append(bucket in buckets)
-    if mask and not any(mask):
+        mask[idx] = (int.from_bytes(digest, "little") % modulus) in buckets
+    if mask.size > 0 and not bool(np.any(mask)):
         mask[0] = True
     return mask
+
+
+def _encode_states_vectorized(
+    hap0: NDArray[np.uint8],
+    hap1: NDArray[np.uint8],
+    *,
+    phased: bool,
+) -> NDArray[np.int64]:
+    """Vectorized mapping of (hap0, hap1) alleles to canonical state IDs."""
+    h0 = hap0.astype(np.int64, copy=False)
+    h1 = hap1.astype(np.int64, copy=False)
+    if not bool(np.all((h0 <= 1) & (h1 <= 1))):
+        raise ValueError("Expected biallelic alleles in {0, 1}")
+    dosage = h0 + h1
+    if not phased:
+        return np.where(
+            dosage == 0,
+            STATE_HOM_REF,
+            np.where(dosage == 1, STATE_HET_UNPHASED, STATE_HOM_ALT),
+        ).astype(np.int64)
+    return np.where(
+        dosage == 0,
+        STATE_HOM_REF,
+        np.where(
+            dosage == 2,
+            STATE_HOM_ALT,
+            np.where(h0 == 0, STATE_HET_01, STATE_HET_10),
+        ),
+    ).astype(np.int64)
 
 
 class ChipMaskCollator:
@@ -404,7 +439,8 @@ class ChipMaskCollator:
         self.chips = tuple(chips)
         self.contrastive_pairing = contrastive_pairing
         self.phased_inputs = phased_inputs
-        self._rng = random.Random(seed)  # noqa: S311 - deterministic ML masking PRNG, not cryptography
+        self._rng = np.random.default_rng(seed)
+        self._py_rng = random.Random(seed)  # noqa: S311 - deterministic ML chip selection PRNG, not cryptography
 
     def _build_masked_view(
         self,
@@ -412,47 +448,44 @@ class ChipMaskCollator:
         chip_names: Sequence[str],
     ) -> MaskedView:
         """Apply chip dropout and random MLM masking for one contrastive view."""
-        all_states: list[list[int]] = []
-        all_probe_masks: list[list[bool]] = []
-        all_mlm_masks: list[list[bool]] = []
+        batch_size = len(batch)
+        n_loci = len(batch[0].hap0)
+        all_states = np.full((batch_size, n_loci), STATE_UNPROBED, dtype=np.int64)
+        all_probe_masks = np.zeros((batch_size, n_loci), dtype=np.bool_)
+        all_mlm_masks = np.zeros((batch_size, n_loci), dtype=np.bool_)
         low, high = self.mlm_mask_ratio_range
 
-        for sample, chip_name in zip(batch, chip_names, strict=True):
-            n_loci = len(sample.hap0)
+        for b_idx, (sample, chip_name) in enumerate(zip(batch, chip_names, strict=True)):
             probe_mask = sample.chip_masks.get(chip_name)
             if probe_mask is None:
                 probe_mask = _fallback_chip_mask(chip_name, sample.chromosomes, sample.positions_bp)
-            else:
-                probe_mask = list(probe_mask)
-                if len(probe_mask) != n_loci:
-                    raise ValueError(
-                        f"Chip mask {chip_name!r} length {len(probe_mask)} != {n_loci}"
-                    )
+            elif probe_mask.shape != (n_loci,):
+                raise ValueError(
+                    f"Chip mask {chip_name!r} length {probe_mask.shape[0]} != {n_loci}"
+                )
 
-            probed_indices = [idx for idx, is_probed in enumerate(probe_mask) if is_probed]
-            ratio = self._rng.uniform(low, high)
-            n_to_mask = round(ratio * len(probed_indices))
-            if probed_indices and high > 0.0:
-                n_to_mask = max(1, min(len(probed_indices), n_to_mask))
-            else:
-                n_to_mask = 0
-            masked_set = set(self._rng.sample(probed_indices, n_to_mask))
+            probed_indices = np.flatnonzero(probe_mask)
+            n_probed = int(probed_indices.size)
+            ratio = float(self._rng.uniform(low, high))
+            n_to_mask = round(ratio * n_probed)
+            n_to_mask = max(1, min(n_probed, n_to_mask)) if n_probed > 0 and high > 0.0 else 0
 
-            mlm_mask = [idx in masked_set for idx in range(n_loci)]
-            states: list[int] = []
-            for idx in range(n_loci):
-                if not probe_mask[idx]:
-                    states.append(STATE_UNPROBED)
-                elif mlm_mask[idx]:
-                    states.append(STATE_MASK)
-                elif self.phased_inputs:
-                    states.append(encode_phased_state(sample.hap0[idx], sample.hap1[idx]))
-                else:
-                    states.append(encode_unphased_state(sample.hap0[idx], sample.hap1[idx]))
+            mlm_mask = np.zeros(n_loci, dtype=np.bool_)
+            if n_to_mask > 0:
+                chosen = self._rng.choice(probed_indices, size=n_to_mask, replace=False)
+                mlm_mask[chosen] = True
 
-            all_states.append(states)
-            all_probe_masks.append(probe_mask)
-            all_mlm_masks.append(mlm_mask)
+            raw_states = _encode_states_vectorized(
+                sample.hap0, sample.hap1, phased=self.phased_inputs
+            )
+            view_states = np.where(
+                ~probe_mask,
+                STATE_UNPROBED,
+                np.where(mlm_mask, STATE_MASK, raw_states),
+            )
+            all_states[b_idx] = view_states
+            all_probe_masks[b_idx] = probe_mask
+            all_mlm_masks[b_idx] = mlm_mask
 
         primary_label = chip_names[0] if len(set(chip_names)) == 1 else "mixed"
         return MaskedView(
@@ -474,50 +507,63 @@ class ChipMaskCollator:
         chips_a: list[str] = []
         chips_b: list[str] = []
         for _ in batch:
-            chip_a = self._rng.choice(self.chips)
+            chip_a = self._py_rng.choice(self.chips)
             chips_a.append(chip_a)
             if self.contrastive_pairing:
                 other_chips = [c for c in self.chips if c != chip_a]
-                chip_b = self._rng.choice(other_chips) if other_chips else chip_a
+                chip_b = self._py_rng.choice(other_chips) if other_chips else chip_a
                 chips_b.append(chip_b)
 
         view_a = self._build_masked_view(batch, chips_a)
         view_b = self._build_masked_view(batch, chips_b) if self.contrastive_pairing else None
 
-        target_dosage: list[list[int]] = []
-        target_phase: list[list[int]] = []
-        target_states: list[list[int]] = []
-        lai_tracts: list[list[list[int]]] = []
-        for sample in batch:
-            target_dosage.append([h0 + h1 for h0, h1 in zip(sample.hap0, sample.hap1, strict=True)])
-            target_phase.append(
-                [
-                    encode_phase_orientation(h0, h1)
-                    for h0, h1 in zip(sample.hap0, sample.hap1, strict=True)
-                ]
-            )
-            target_states.append(
-                [
-                    encode_phased_state(h0, h1)
-                    for h0, h1 in zip(sample.hap0, sample.hap1, strict=True)
-                ]
-            )
-            lai_tracts.append(
-                [[l0, l1] for l0, l1 in zip(sample.lai_hap0, sample.lai_hap1, strict=True)]
-            )
+        hap0 = np.stack([s.hap0.astype(np.int64, copy=False) for s in batch], axis=0)
+        hap1 = np.stack([s.hap1.astype(np.int64, copy=False) for s in batch], axis=0)
+        target_dosage = (hap0 + hap1).astype(np.int64)
+        target_phase = np.where(
+            hap0 == hap1,
+            PHASE_IGNORE_INDEX,
+            np.where(hap0 == 0, 0, 1),
+        ).astype(np.int64)
+        target_states = np.where(
+            hap0 + hap1 == 0,
+            STATE_HOM_REF,
+            np.where(
+                hap0 + hap1 == 2,
+                STATE_HOM_ALT,
+                np.where(hap0 == 0, STATE_HET_01, STATE_HET_10),
+            ),
+        ).astype(np.int64)
+        lai_tracts = np.stack(
+            [
+                np.stack([s.lai_hap0, s.lai_hap1], axis=-1).astype(np.int64, copy=False)
+                for s in batch
+            ],
+            axis=0,
+        )
 
         return CollatedBatch(
             sample_ids=[s.sample_id for s in batch],
             view_a=view_a,
             view_b=view_b,
-            chromosomes=[list(s.chromosomes) for s in batch],
-            positions_bp=[list(s.positions_bp) for s in batch],
-            positions_cm=[list(s.positions_cm) for s in batch],
-            ref_alleles=[list(s.ref_alleles) for s in batch],
-            alt_alleles=[list(s.alt_alleles) for s in batch],
+            chromosomes=np.stack([s.chromosomes for s in batch], axis=0),
+            positions_bp=np.stack([s.positions_bp for s in batch], axis=0),
+            positions_cm=np.stack([s.positions_cm for s in batch], axis=0),
+            ref_alleles=np.stack([s.ref_alleles for s in batch], axis=0),
+            alt_alleles=np.stack([s.alt_alleles for s in batch], axis=0),
             target_dosage=target_dosage,
             target_phase=target_phase,
             target_states=target_states,
             lai_tracts=lai_tracts,
-            global_ancestry=[list(s.global_ancestry) for s in batch],
+            global_ancestry=np.stack([s.global_ancestry for s in batch], axis=0),
         )
+
+
+__all__ = [
+    "ChipMaskCollator",
+    "CohortSample",
+    "CollatedBatch",
+    "MaskedView",
+    "ZarrCohortDataset",
+    "zarr",
+]

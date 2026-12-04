@@ -8,7 +8,9 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
+import zarr
 
 from genoformer.data import (
     PHASE_IGNORE_INDEX,
@@ -21,6 +23,7 @@ from genoformer.data import (
     STATE_UNPROBED,
     ChipMaskCollator,
     ZarrCohortDataset,
+    verify_cohort_manifest,
 )
 from genoformer.logger import StructuredLogger
 
@@ -63,6 +66,46 @@ def test_dataset_streams_all_samples_and_logs_to_stderr(sample_cohort_dir: Path)
     assert log_entry["fields"]["shard_count"] == 3
 
 
+def test_dataset_reads_native_zarr_v3_written_shard(tmp_path: Path) -> None:
+    shard_dir = tmp_path / "native_shard.zarr"
+    root = zarr.open_group(shard_dir, mode="w", zarr_format=3)
+    root.attrs["genoformer_zarr_schema"] = "1.0"
+    root.attrs["shard_id"] = "native_0000"
+
+    n_samples, n_loci, n_pops = 6, 20, 3
+    rng = np.random.default_rng(123)
+    haps = rng.integers(0, 2, size=(n_samples, n_loci, 2), dtype=np.uint8)
+    lais = rng.integers(0, n_pops, size=(n_samples, n_loci, 2), dtype=np.uint8)
+    ga = np.full((n_samples, n_pops), 1.0 / n_pops, dtype=np.float32)
+
+    root.create_array("haplotypes", data=haps, chunks=(3, 10, 2))
+    root.create_array("lai_tracts", data=lais, chunks=(3, 10, 2))
+    root.create_array("global_ancestry", data=ga, chunks=(3, n_pops))
+    root.create_array("chromosomes", data=np.full(n_loci, 22, dtype=np.uint8), chunks=(10,))
+    root.create_array(
+        "positions_bp",
+        data=np.arange(16_000_000, 16_000_000 + n_loci * 1000, 1000, dtype=np.int64),
+        chunks=(10,),
+    )
+    root.create_array(
+        "positions_cm", data=np.linspace(0.0, 2.0, n_loci, dtype=np.float32), chunks=(10,)
+    )
+    root.create_array("ref_alleles", data=np.full(n_loci, ord("A"), dtype=np.uint8), chunks=(10,))
+    root.create_array("alt_alleles", data=np.full(n_loci, ord("G"), dtype=np.uint8), chunks=(10,))
+
+    dataset = ZarrCohortDataset(shard_dir)
+    assert len(dataset) == n_samples
+    loaded = list(dataset)
+    assert len(loaded) == n_samples
+    assert np.array_equal(loaded[0].hap0, haps[0, :, 0])
+    assert np.array_equal(loaded[0].hap1, haps[0, :, 1])
+
+    collator = ChipMaskCollator(seed=7)
+    batch = collator(loaded)
+    assert batch.view_b is not None
+    assert batch.target_dosage.shape == (n_samples, n_loci)
+
+
 def test_dataset_multi_worker_partitioning_is_disjoint_and_complete(
     sample_cohort_dir: Path,
 ) -> None:
@@ -85,7 +128,6 @@ def test_dataset_window_slicing_and_epoch_shuffling(sample_cohort_dir: Path) -> 
         shuffle_shards=True,
         seed=5,
     )
-    # 40 loci with window_size=16, stride=16 -> 3 windows: [0:16], [16:32], [32:40]
     assert len(dataset) == 24 * 3
 
     dataset.set_epoch(0)
@@ -106,10 +148,9 @@ def test_dataset_validates_paths_checksums_and_schema(
         ZarrCohortDataset("bad\x00path")
     with pytest.raises(FileNotFoundError):
         ZarrCohortDataset(tmp_path / "does_not_exist")
-    with pytest.raises(NotImplementedError, match="s3://"):
-        ZarrCohortDataset("s3://genoformer-bucket/cohort")
+    with pytest.raises(ValueError, match="Failed to open Zarr v3 group"):
+        ZarrCohortDataset("s3://genoformer-bucket/does-not-exist")
 
-    # Corrupt shard metadata and verify checksum rejection
     meta_path = sample_cohort_dir / "shard_0000.zarr" / "zarr.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     meta["attributes"]["genoformer_zarr_schema"] = "9.9"
@@ -144,20 +185,20 @@ def test_collator_emits_paired_cross_chip_views_and_exact_targets(
             probed = view.probe_mask[b_idx]
             mlm = view.mlm_mask[b_idx]
 
-            n_probed = sum(probed)
-            n_masked = sum(mlm)
+            n_probed = int(np.sum(probed))
+            n_masked = int(np.sum(mlm))
             assert n_probed > 0
             ratio = n_masked / n_probed
-            assert 0.45 <= ratio <= 0.96  # allows integer rounding on ~20 probed loci
+            assert 0.45 <= ratio <= 0.96
 
             for j in range(len(sample.hap0)):
                 if not probed[j]:
                     assert states[j] == STATE_UNPROBED
-                    assert mlm[j] is False
+                    assert not mlm[j]
                 elif mlm[j]:
                     assert states[j] == STATE_MASK
                 else:
-                    expected_dosage = sample.hap0[j] + sample.hap1[j]
+                    expected_dosage = int(sample.hap0[j]) + int(sample.hap1[j])
                     if expected_dosage == 0:
                         assert states[j] == STATE_HOM_REF
                     elif expected_dosage == 1:
@@ -165,24 +206,22 @@ def test_collator_emits_paired_cross_chip_views_and_exact_targets(
                     else:
                         assert states[j] == STATE_HOM_ALT
 
-                assert batch.target_dosage[b_idx][j] == sample.hap0[j] + sample.hap1[j]
+                assert batch.target_dosage[b_idx, j] == int(sample.hap0[j]) + int(sample.hap1[j])
                 if sample.hap0[j] == sample.hap1[j]:
-                    assert batch.target_phase[b_idx][j] == PHASE_IGNORE_INDEX
+                    assert batch.target_phase[b_idx, j] == PHASE_IGNORE_INDEX
                 elif sample.hap0[j] == 0:
-                    assert batch.target_phase[b_idx][j] == 0
-                    assert batch.target_states[b_idx][j] == STATE_HET_01
+                    assert batch.target_phase[b_idx, j] == 0
+                    assert batch.target_states[b_idx, j] == STATE_HET_01
                 else:
-                    assert batch.target_phase[b_idx][j] == 1
-                    assert batch.target_states[b_idx][j] == STATE_HET_10
+                    assert batch.target_phase[b_idx, j] == 1
+                    assert batch.target_states[b_idx, j] == STATE_HET_10
 
-        # Ensure view_a and view_b received distinct chip probe masks on the same sample
-        assert batch.view_a.probe_mask[b_idx] != batch.view_b.probe_mask[b_idx]
+        assert not np.array_equal(batch.view_a.probe_mask[b_idx], batch.view_b.probe_mask[b_idx])
 
 
 def test_collator_phased_mode_and_fallback_chip_masks(sample_cohort_dir: Path) -> None:
     dataset = ZarrCohortDataset(sample_cohort_dir)
     sample = next(iter(dataset))
-    # Strip precomputed chip_masks to exercise deterministic fallback probe masks
     sample_no_masks = type(sample)(
         sample_id=sample.sample_id,
         shard_id=sample.shard_id,
@@ -207,17 +246,19 @@ def test_collator_phased_mode_and_fallback_chip_masks(sample_cohort_dir: Path) -
     )
     batch = collator([sample_no_masks])
     assert batch.view_b is None
-    assert all(not flag for flag in batch.view_a.mlm_mask[0])
-    assert any(batch.view_a.probe_mask[0])
+    assert not bool(np.any(batch.view_a.mlm_mask[0]))
+    assert bool(np.any(batch.view_a.probe_mask[0]))
 
-    # Unmasked het sites in phased_inputs=True must carry STATE_HET_01 or STATE_HET_10
     for j, is_probed in enumerate(batch.view_a.probe_mask[0]):
         if is_probed and sample.hap0[j] != sample.hap1[j]:
             expected = STATE_HET_01 if sample.hap0[j] == 0 else STATE_HET_10
-            assert batch.view_a.input_states[0][j] == expected
+            assert batch.view_a.input_states[0, j] == expected
 
 
-def test_collator_rejects_invalid_inputs(sample_cohort_dir: Path) -> None:
+def test_collator_and_manifest_error_boundaries(
+    sample_cohort_dir: Path,
+    tmp_path: Path,
+) -> None:
     with pytest.raises(ValueError, match="mlm_mask_ratio_range"):
         ChipMaskCollator(mlm_mask_ratio_range=(0.8, 0.5))
     with pytest.raises(ValueError, match="at least one vendor chip"):
@@ -227,7 +268,19 @@ def test_collator_rejects_invalid_inputs(sample_cohort_dir: Path) -> None:
     with pytest.raises(ValueError, match="empty batch"):
         collator([])
 
+    with pytest.raises(ValueError, match="window_size"):
+        ZarrCohortDataset(sample_cohort_dir, window_size=0)
+    with pytest.raises(ValueError, match="window_stride"):
+        ZarrCohortDataset(sample_cohort_dir, window_size=8, window_stride=0)
+
     dataset = ZarrCohortDataset(sample_cohort_dir)
+    with pytest.raises(ValueError, match="epoch"):
+        dataset.set_epoch(-1)
+    with pytest.raises(ValueError, match="num_workers"):
+        list(dataset.iter_worker(worker_id=0, num_workers=0))
+    with pytest.raises(ValueError, match="worker_id"):
+        list(dataset.iter_worker(worker_id=2, num_workers=2))
+
     samples = list(dataset)[:2]
     mismatched_sample = type(samples[1])(
         sample_id=samples[1].sample_id,
@@ -247,50 +300,25 @@ def test_collator_rejects_invalid_inputs(sample_cohort_dir: Path) -> None:
     with pytest.raises(ValueError, match="share locus count"):
         collator([samples[0], mismatched_sample])
 
+    # Shard-level traversal in manifest.json must be rejected
+    bad_manifest = sample_cohort_dir / "manifest.json"
+    payload = json.loads(bad_manifest.read_text(encoding="utf-8"))
+    payload["shards"] = {"../outside_shard": {"files": {}}}
+    bad_manifest.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="shard path traversal"):
+        verify_cohort_manifest(sample_cohort_dir)
 
-def test_dataset_and_zarr_v3_error_boundaries(
-    sample_cohort_dir: Path,
-    tmp_path: Path,
-) -> None:
-    from genoformer.data.zarr_v3 import ZarrV3Array, ZarrV3Group, verify_cohort_manifest
-
-    with pytest.raises(ValueError, match="window_size"):
-        ZarrCohortDataset(sample_cohort_dir, window_size=0)
-    with pytest.raises(ValueError, match="window_stride"):
-        ZarrCohortDataset(sample_cohort_dir, window_size=8, window_stride=0)
-
-    dataset = ZarrCohortDataset(sample_cohort_dir)
-    with pytest.raises(ValueError, match="epoch"):
-        dataset.set_epoch(-1)
-    with pytest.raises(ValueError, match="num_workers"):
-        list(dataset.iter_worker(worker_id=0, num_workers=0))
-    with pytest.raises(ValueError, match="worker_id"):
-        list(dataset.iter_worker(worker_id=2, num_workers=2))
-
-    # Corrupt a gzip chunk and verify ZarrV3Array raises ValueError cleanly
-    hap_arr = ZarrV3Group.open(sample_cohort_dir / "shard_0000.zarr").open_array("haplotypes")
-    with pytest.raises(IndexError):
-        hap_arr.read_axis0_slice(0, 9999)
-    chunk_file = sample_cohort_dir / "shard_0000.zarr" / "haplotypes" / "c" / "0" / "0" / "0"
-    chunk_file.write_bytes(b"not-gzip")
-    with pytest.raises(ValueError, match="Corrupt gzip"):
-        hap_arr.read_axis0_slice(0, 1)
+    # File-level traversal in manifest.json must also be rejected
+    payload["shards"] = {
+        "shard_0000.zarr": {"files": {"../outside.txt": {"sha256": "0" * 64, "size_bytes": 1}}}
+    }
+    bad_manifest.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="path traversal"):
+        verify_cohort_manifest(sample_cohort_dir)
 
     # Corrupt JSON metadata
     bad_group = tmp_path / "bad_group"
     bad_group.mkdir()
     (bad_group / "zarr.json").write_text("{not-json", encoding="utf-8")
-    with pytest.raises(ValueError, match="Malformed Zarr v3 group"):
-        ZarrV3Group.open(bad_group)
-    with pytest.raises(ValueError, match="Malformed Zarr v3 array"):
-        ZarrV3Array.open(bad_group)
-
-    # Path traversal in manifest.json must be rejected
-    bad_manifest = sample_cohort_dir / "manifest.json"
-    manifest_payload = json.loads(bad_manifest.read_text(encoding="utf-8"))
-    manifest_payload["shards"]["shard_0000.zarr"]["files"] = {
-        "../outside.txt": {"sha256": "0" * 64, "size_bytes": 1}
-    }
-    bad_manifest.write_text(json.dumps(manifest_payload), encoding="utf-8")
-    with pytest.raises(ValueError, match="path traversal"):
-        verify_cohort_manifest(sample_cohort_dir)
+    with pytest.raises(ValueError, match="Failed to open Zarr v3 group"):
+        ZarrCohortDataset(bad_group)

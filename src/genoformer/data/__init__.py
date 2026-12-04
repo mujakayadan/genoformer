@@ -23,8 +23,9 @@ from genoformer.data.tokens import (
 )
 from genoformer.data.zarr_v3 import (
     SUPPORTED_ZARR_SCHEMA,
-    ZarrV3Array,
-    ZarrV3Group,
+    open_cohort_shard,
+    open_zarr_array,
+    open_zarr_group,
     verify_cohort_manifest,
 )
 
@@ -47,7 +48,8 @@ __all__ = [
     "MaskedView",
     "VendorChip",
     "ZarrCohortDataset",
-    "ZarrV3Array",
-    "ZarrV3Group",
+    "open_cohort_shard",
+    "open_zarr_array",
+    "open_zarr_group",
     "verify_cohort_manifest",
 ]

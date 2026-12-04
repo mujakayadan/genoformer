@@ -9,10 +9,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
+import zarr
 from pytest import CaptureFixture
 
-from genoformer.data.zarr_v3 import ZarrV3Group
+from genoformer.data.zarr_v3 import open_zarr_array
 
 
 def _sim_modules() -> tuple[Any, Any]:
@@ -49,52 +51,59 @@ def test_smoke_generates_1000_chr22_genomes_with_zarr_v3_and_manifest(
     assert summary.shard_count == 4
     assert sim_zarr.verify_sha256_manifest(out_dir) is True
 
-    shard0 = ZarrV3Group.open(out_dir / "shard_0000.zarr")
-    assert shard0.attributes["genoformer_zarr_schema"] == "1.0"
-    assert shard0.attributes["chromosome"] == "22"
-    assert shard0.attributes["n_samples"] == 250
-    assert shard0.attributes["n_loci"] == 64
+    # Cross-check with official zarr.open_group reader
+    shard0 = zarr.open_group(out_dir / "shard_0000.zarr", mode="r")
+    assert shard0.metadata.zarr_format == 3
+    assert shard0.attrs["genoformer_zarr_schema"] == "1.0"
+    assert shard0.attrs["chromosome"] == "22"
+    assert shard0.attrs["n_samples"] == 250
+    assert shard0.attrs["n_loci"] == 64
 
-    hap_arr = shard0.open_array("haplotypes")
+    hap_arr = open_zarr_array(shard0, "haplotypes")
     assert hap_arr.shape == (250, 64, 2)
-    assert hap_arr.data_type == "uint8"
-    hap_data = hap_arr.read_all()
-    assert all(val in (0, 1) for val in hap_data)
+    assert str(hap_arr.dtype) == "uint8"
+    hap_data = np.asarray(hap_arr[:])
+    assert bool(np.all((hap_data == 0) | (hap_data == 1)))
 
-    pos_bp = shard0.open_array("positions_bp").read_all()
-    assert len(pos_bp) == 64
-    assert all(pos_bp[i] < pos_bp[i + 1] for i in range(len(pos_bp) - 1))
+    pos_bp = np.asarray(open_zarr_array(shard0, "positions_bp")[:])
+    assert pos_bp.shape == (64,)
+    assert bool(np.all(pos_bp[1:] > pos_bp[:-1]))
 
-    pos_cm = shard0.open_array("positions_cm").read_all()
-    assert len(pos_cm) == 64
-    assert all(pos_cm[i] <= pos_cm[i + 1] for i in range(len(pos_cm) - 1))
+    pos_cm = np.asarray(open_zarr_array(shard0, "positions_cm")[:])
+    assert pos_cm.shape == (64,)
+    assert bool(np.all(pos_cm[1:] >= pos_cm[:-1]))
 
-    ga_data = shard0.open_array("global_ancestry").read_all()
-    assert len(ga_data) == 250 * 3
-    for row in range(250):
-        row_sum = sum(ga_data[row * 3 : (row + 1) * 3])
-        assert row_sum == pytest.approx(1.0, abs=1e-4)
+    ga_data = np.asarray(open_zarr_array(shard0, "global_ancestry")[:])
+    assert ga_data.shape == (250, 3)
+    assert np.allclose(ga_data.sum(axis=1), 1.0, atol=1e-4)
 
     # Planted IBD segments must match identical haplotype alleles in shard
-    ibd_group = shard0.open_group("ibd")
-    sa_list = ibd_group.open_array("sample_a").read_all()
-    sb_list = ibd_group.open_array("sample_b").read_all()
-    sbp_list = ibd_group.open_array("start_bp").read_all()
-    ebp_list = ibd_group.open_array("end_bp").read_all()
-    ha_list = ibd_group.open_array("hap_a").read_all()
-    hb_list = ibd_group.open_array("hap_b").read_all()
-    assert len(sa_list) > 0
+    ibd_group = shard0["ibd"]
+    assert isinstance(ibd_group, zarr.Group)
+    sa_list = np.asarray(open_zarr_array(ibd_group, "sample_a")[:])
+    sb_list = np.asarray(open_zarr_array(ibd_group, "sample_b")[:])
+    sbp_list = np.asarray(open_zarr_array(ibd_group, "start_bp")[:])
+    ebp_list = np.asarray(open_zarr_array(ibd_group, "end_bp")[:])
+    ha_list = np.asarray(open_zarr_array(ibd_group, "hap_a")[:])
+    hb_list = np.asarray(open_zarr_array(ibd_group, "hap_b")[:])
+    assert sa_list.size > 0
 
-    bp_to_idx = {int(bp): idx for idx, bp in enumerate(pos_bp)}
+    bp_to_idx = {int(bp): idx for idx, bp in enumerate(pos_bp.tolist())}
     for sa, sb, sbp, ebp, ha, hb in zip(
-        sa_list, sb_list, sbp_list, ebp_list, ha_list, hb_list, strict=True
+        sa_list.tolist(),
+        sb_list.tolist(),
+        sbp_list.tolist(),
+        ebp_list.tolist(),
+        ha_list.tolist(),
+        hb_list.tolist(),
+        strict=True,
     ):
         start_i = bp_to_idx[int(sbp)]
         end_i = bp_to_idx[int(ebp)]
-        for locus in range(start_i, end_i + 1):
-            val_a = hap_data[(int(sa) * 64 + locus) * 2 + int(ha)]
-            val_b = hap_data[(int(sb) * 64 + locus) * 2 + int(hb)]
-            assert val_a == val_b
+        assert np.array_equal(
+            hap_data[sa, start_i : end_i + 1, ha],
+            hap_data[sb, start_i : end_i + 1, hb],
+        )
 
 
 def test_simulation_is_deterministic_for_fixed_seed(tmp_path: Path) -> None:
@@ -109,17 +118,19 @@ def test_simulation_is_deterministic_for_fixed_seed(tmp_path: Path) -> None:
     )
 
     for shard_name in ("shard_0000.zarr", "shard_0001.zarr"):
-        grp_a = ZarrV3Group.open(dir_a / shard_name)
-        grp_b = ZarrV3Group.open(dir_b / shard_name)
-        assert (
-            grp_a.open_array("haplotypes").read_all() == grp_b.open_array("haplotypes").read_all()
+        grp_a = zarr.open_group(dir_a / shard_name, mode="r")
+        grp_b = zarr.open_group(dir_b / shard_name, mode="r")
+        assert np.array_equal(
+            np.asarray(open_zarr_array(grp_a, "haplotypes")[:]),
+            np.asarray(open_zarr_array(grp_b, "haplotypes")[:]),
         )
-        assert (
-            grp_a.open_array("lai_tracts").read_all() == grp_b.open_array("lai_tracts").read_all()
+        assert np.array_equal(
+            np.asarray(open_zarr_array(grp_a, "lai_tracts")[:]),
+            np.asarray(open_zarr_array(grp_b, "lai_tracts")[:]),
         )
-        assert (
-            grp_a.open_array("positions_bp").read_all()
-            == grp_b.open_array("positions_bp").read_all()
+        assert np.array_equal(
+            np.asarray(open_zarr_array(grp_a, "positions_bp")[:]),
+            np.asarray(open_zarr_array(grp_b, "positions_bp")[:]),
         )
 
 
