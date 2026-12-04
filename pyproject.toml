@@ -14,12 +14,27 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
+    # cyvcf2 publishes manylinux/musllinux/macOS wheels on PyPI (no Windows wheels).
+    "cyvcf2>=0.35.1 ; sys_platform != 'win32'",
+    "polars>=2.2.0",
     "pydantic>=2.14.4",
+    "safetensors>=0.8.0",
+    "snps>=2.12.1",
     "typer>=0.29.3",
+    "zarr>=3.4.2",
 ]
 
 [project.scripts]
 genoformer = "genoformer.cli:main"
+
+# Keep torch optional so Linux CI avoids multi-GB CUDA wheel downloads while uv.lock pins it.
+[project.optional-dependencies]
+train = [
+    "torch>=2.15.0",
+]
+gpu = [
+    "torch>=2.15.0",
+]
 
 [dependency-groups]
 dev = [

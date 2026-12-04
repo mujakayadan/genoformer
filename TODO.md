@@ -71,8 +71,8 @@ Add permissive runtime dependencies (`torch`, `snps`, `cyvcf2`, `polars`, `zarr`
 
 **Acceptance criteria**
 
-- [ ] `uv lock --check` passes and `pyproject.toml` contains zero GPL dependencies.
-- [ ] CI job verifies runtime package licenses on every PR to `dev`.
+- [x] `uv lock --check` passes and `pyproject.toml` contains zero GPL dependencies.
+- [x] CI job verifies runtime package licenses on every PR to `dev`.
 
 ## E-02 Canonical manifest and cross-chip DTC tokenizer
 
