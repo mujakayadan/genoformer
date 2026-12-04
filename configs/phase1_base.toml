@@ -1,0 +1,63 @@
+# Phase 1 base pretraining configuration matching docs/runbook.md.
+# Launch: uv run torchrun --nproc_per_node=8 -m genoformer.train --config configs/phase1_base.toml
+
+[run]
+name = "phase1-base"
+experiment_name = "genoformer-phase1"
+seed = 42
+output_dir = "runs/phase1_base"
+
+[data]
+cohort_paths = ["data/phase1_cohort"]
+verify_manifest = true
+batch_size = 8
+num_workers = 4
+window_size = 2048
+window_stride = 2048
+shuffle_shards = true
+mlm_mask_ratio_min = 0.50
+mlm_mask_ratio_max = 0.95
+chips = ["23andme_v5", "ancestrydna_v2", "ftdna"]
+contrastive_pairing = true
+phased_inputs = false
+
+[model]
+d_model = 256
+n_heads = 8
+n_local_layers = 6
+n_global_layers = 2
+window_size = 512
+dropout = 0.1
+attention_dropout = 0.1
+n_ancestry_pops = 5
+use_natten = true
+
+[training]
+max_steps = 100000
+warmup_steps = 2000
+learning_rate = 3e-4
+min_learning_rate = 1e-5
+weight_decay = 0.01
+grad_clip_norm = 1.0
+precision = "bf16"
+grad_accum_steps = 1
+ddp_find_unused_parameters = false
+
+[loss]
+mlm_weight = 1.0
+contrastive_weight = 0.25
+contrastive_temperature = 0.07
+
+[checkpoint]
+save_every_steps = 2000
+keep_last = 3
+resume_from = ""
+nan_lr_decay_factor = 0.5
+nan_consecutive_limit = 2
+max_nan_rollbacks = 3
+
+[telemetry]
+log_every_steps = 50
+gpu_util_min_percent = 60.0
+gpu_util_window_s = 900.0
+cross_chip_min_cosine = 0.95

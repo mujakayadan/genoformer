@@ -188,7 +188,7 @@ Implement `src/genoformer/train.py` supporting `torchrun` DDP, bf16 mixed precis
 
 **Acceptance criteria**
 
-- [ ] Pretraining smoke run on 1,000 synthetic chr22 genomes converges MLM + contrastive cross-chip loss and resumes cleanly from checkpoint.
+- [x] Pretraining smoke run on 1,000 synthetic chr22 genomes converges MLM + contrastive cross-chip loss and resumes cleanly from checkpoint.
 
 ## E-05 Multi-task prediction heads and IBD bi-encoder
 
