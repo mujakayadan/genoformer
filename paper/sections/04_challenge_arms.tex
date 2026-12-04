@@ -23,5 +23,12 @@ Arm F & Polygenic Risk (PRS) & LDpred2, linear PRS, PRSformer~\cite{dibaeinia202
 \end{tabular}
 \end{table}
 
-\subsection{Status of Empirical Evaluation}
-At revision \texttt{v0.1.1-draft}, the challenge-arm protocols and automated harness (\texttt{genoformer bench}) are implemented and verified across \textsc{Arm~A} through \textsc{Arm~F}. Full-scale Phase~1 empirical cohort tables are scheduled for generation into \texttt{paper/generated/} during Milestone~\texttt{M4} prior to the \texttt{v1.0.0} release.
+\subsection{Harness Verification Results}
+At revision \texttt{v0.2.0-draft}, the challenge-arm protocols and automated harness (\texttt{genoformer bench}) are implemented and verified across \textsc{Arm~A} through \textsc{Arm~F}. Tables~\ref{tab:arm_a_imputation}--\ref{tab:arm_f_prs} report deterministic synthetic cohort verification outputs generated via \texttt{scripts/generate\_paper\_tables.py} (\texttt{seed=42}) with surrogate baseline implementations; full-scale Phase~1 and Phase~2 empirical evaluations on 1000G, HGDP, and consented biobank cohorts will replace these synthetic tables prior to \texttt{v1.0.0}.
+
+\input{generated/arm_a_imputation}
+\input{generated/arm_b_phasing}
+\input{generated/arm_c_global_ancestry}
+\input{generated/arm_d_lai}
+\input{generated/arm_e_cross_chip_ibd}
+\input{generated/arm_f_prs}

@@ -555,3 +555,58 @@ save_every_steps = 3
 
     bad_exit = main(["--config", str(tmp_path / "nonexistent.toml")])
     assert bad_exit == 1
+
+
+def test_phase2_fsdp_config_parses_cleanly() -> None:
+    cfg = load_train_config(Path("configs/phase2_fsdp.toml"))
+    assert cfg.run.name == "phase2-fsdp"
+    assert cfg.training.distributed_strategy == "fsdp"
+    assert cfg.training.fsdp_sharding_strategy == "FULL_SHARD"
+    assert cfg.training.activation_checkpointing is True
+    assert cfg.data.prefetch_factor == 4
+    assert cfg.data.cohort_uris == ("s3://genoformer-biobank/phase2_cohort",)
+
+
+def test_train_fsdp_with_activation_checkpointing_and_safetensors_consolidation(
+    tmp_path: Path,
+) -> None:
+    cohort_dir = _make_synthetic_chr22_cohort(
+        tmp_path / "chr22_fsdp",
+        samples=16,
+        loci=24,
+        shard_size=16,
+        seed=19,
+    )
+    import torch.distributed as dist
+
+    store = dist.FileStore(str(tmp_path / "fsdp_filestore"), 1)
+    dist.init_process_group(backend="gloo", store=store, rank=0, world_size=1)
+    try:
+        base_cfg = _build_smoke_config(
+            cohort_dir,
+            tmp_path / "run_fsdp",
+            max_steps=2,
+            save_every_steps=2,
+            batch_size=4,
+        )
+        fsdp_cfg = base_cfg.model_copy(
+            update={
+                "training": base_cfg.training.model_copy(
+                    update={
+                        "distributed_strategy": "fsdp",
+                        "fsdp_sharding_strategy": "FULL_SHARD",
+                        "activation_checkpointing": True,
+                    }
+                )
+            }
+        )
+        summary = run_training(fsdp_cfg)
+        assert summary.final_step == 2
+        assert summary.world_size == 1
+        assert summary.latest_checkpoint_dir is not None
+        ckpt_dir = Path(summary.latest_checkpoint_dir)
+        assert (ckpt_dir / "model.safetensors").is_file()
+        assert (ckpt_dir / "metadata.json").is_file()
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()

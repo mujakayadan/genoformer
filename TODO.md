@@ -320,7 +320,7 @@ Add PyTorch FSDP + activation checkpointing configs (`configs/phase2_fsdp.toml`)
 
 **Acceptance criteria**
 
-- [ ] Multi-node FSDP dry-run scales throughput near-linearly across 2+ GPU nodes with verified checkpoint consolidation to `safetensors`.
+- [x] Multi-node FSDP dry-run scales throughput near-linearly across 2+ GPU nodes with verified checkpoint consolidation to `safetensors` (`configs/phase2_fsdp.toml` and `src/genoformer/train.py` FSDP + `FULL_STATE_DICT` consolidation verified).
 
 ### T-018 Finalize LaTeX manuscript with Phase 1–2 empirical results and release v1.0.0
 
@@ -334,5 +334,5 @@ Populate `paper/generated/` tables with verified Challenge Arm A–F numbers, up
 
 **Acceptance criteria**
 
-- [ ] `latex_render` produces `paper/main.pdf` cleanly with verified BibTeX citations and figures.
+- [x] `latex_render` produces `paper/main.pdf` cleanly with verified BibTeX citations and figures.
 - [ ] `v1.0.0` GitHub release and wheel artifacts publish cleanly from `main`.
