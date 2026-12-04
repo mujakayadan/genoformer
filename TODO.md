@@ -173,8 +173,8 @@ Implement Stage 1 local Neighborhood Attention (`natten` `0.21.7` on CUDA with p
 
 **Acceptance criteria**
 
-- [ ] Both `natten` and PyTorch fallback paths produce numerically consistent outputs (`atol <= 1e-4` in fp32) on test fixtures.
-- [ ] Model loads/saves strictly via `safetensors` with zero `pickle` usage.
+- [x] Both `natten` and PyTorch fallback paths produce numerically consistent outputs (`atol <= 1e-4` in fp32) on test fixtures.
+- [x] Model loads/saves strictly via `safetensors` with zero `pickle` usage.
 
 ### T-009 Add Phase 1 DDP pretraining loop and MLflow + OTel telemetry
 
