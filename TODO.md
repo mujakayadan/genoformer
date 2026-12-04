@@ -240,7 +240,7 @@ Implement `src/genoformer/bench/imputation_phasing.py` evaluating MAF-stratified
 
 **Acceptance criteria**
 
-- [ ] Harness emits machine-readable JSON metrics and LaTeX `tabular` snippets in `paper/generated/`.
+- [x] Harness emits machine-readable JSON metrics and LaTeX `tabular` snippets in `paper/generated/`.
 
 ### T-013 Implement Challenge Arms C & D (Global Ancestry vs. Neural ADMIXTURE & LAI vs. Gnomix)
 
