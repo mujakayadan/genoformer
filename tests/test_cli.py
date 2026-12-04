@@ -405,6 +405,33 @@ def test_predict_and_ibd_search_execute_end_to_end(
     assert ibd_payload["result"]["n_window_matches"] >= 1
 
 
+def test_bench_executes_imputation_arm_end_to_end(
+    tmp_path: Path, capsys: CaptureFixture[str]
+) -> None:
+    ckpt_dir, _ = _build_test_checkpoint(tmp_path)
+    out_dir = tmp_path / "bench_out"
+    exit_code = main(
+        [
+            "bench",
+            "--checkpoint",
+            str(ckpt_dir),
+            "--arm",
+            "imputation",
+            "--output-dir",
+            str(out_dir),
+            "--seed",
+            "42",
+        ]
+    )
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out.strip())
+    assert payload["command"] == "bench"
+    assert payload["status"] == "ok"
+    assert payload["result"]["arms"][0]["arm"] == "imputation"
+    assert (out_dir / "benchmark_report.json").is_file()
+
+
 def test_python_module_entrypoint_runs_help() -> None:
     proc = subprocess.run(
         [sys.executable, "-m", "genoformer", "--help"],

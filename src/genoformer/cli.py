@@ -343,9 +343,27 @@ def _execute_ibd_search(config: IbdSearchConfig, logger: StructuredLogger) -> di
 
 def _execute_bench(config: BenchConfig, logger: StructuredLogger) -> dict[str, object]:
     """Execute Challenge Arm benchmarks via BenchmarkRunner."""
-    raise NotImplementedError(
-        f"BenchmarkRunner integration pending bench-* landing for arm={config.arm}"
+    from genoformer.bench.common import BenchmarkContext, BenchmarkRunner, export_json_report
+    from genoformer.bench.imputation_phasing import register_imputation_phasing_arms
+
+    runner = BenchmarkRunner(logger=logger)
+    register_imputation_phasing_arms(runner, logger=logger)
+
+    context = BenchmarkContext(
+        checkpoint_path=config.checkpoint_path,
+        seed=config.seed,
+        output_dir=config.output_dir,
     )
+    report = runner.run_suite(arm=config.arm, context=context)
+    result = report.model_dump(mode="json")
+    if config.output_dir is not None:
+        report_path = export_json_report(
+            report,
+            config.output_dir / "benchmark_report.json",
+            allowed_root=config.output_dir,
+        )
+        result["report_path"] = str(report_path)
+    return result
 
 
 def _dispatch_command[TModel: BaseModel](
