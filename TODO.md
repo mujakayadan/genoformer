@@ -268,7 +268,7 @@ Implement `src/genoformer/bench/ibd_prs.py` measuring same-sample 23andMe v5 vs.
 
 **Acceptance criteria**
 
-- [ ] Automated CI/nightly benchmark gate fails if cross-chip cosine similarity falls below `0.95`.
+- [x] Automated CI/nightly benchmark gate fails if cross-chip cosine similarity falls below `0.95`.
 
 ## E-07 Hardening, security, and observability
 
