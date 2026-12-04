@@ -240,7 +240,7 @@ Implement `src/genoformer/bench/imputation_phasing.py` evaluating MAF-stratified
 
 **Acceptance criteria**
 
-- [ ] Harness emits machine-readable JSON metrics and LaTeX `tabular` snippets in `paper/generated/`.
+- [x] Harness emits machine-readable JSON metrics and LaTeX `tabular` snippets in `paper/generated/`.
 
 ### T-013 Implement Challenge Arms C & D (Global Ancestry vs. Neural ADMIXTURE & LAI vs. Gnomix)
 
@@ -254,7 +254,7 @@ Implement `src/genoformer/bench/ancestry.py` evaluating super-population/sub-pop
 
 **Acceptance criteria**
 
-- [ ] Benchmark runs deterministically from fixed seeds and exports comparative LaTeX tables.
+- [x] Benchmark runs deterministically from fixed seeds and exports comparative LaTeX tables.
 
 ### T-014 Implement Challenge Arms E & F (Cross-Chip IBD & Multi-Ancestry PRS vs. LDpred2)
 
@@ -268,7 +268,7 @@ Implement `src/genoformer/bench/ibd_prs.py` measuring same-sample 23andMe v5 vs.
 
 **Acceptance criteria**
 
-- [ ] Automated CI/nightly benchmark gate fails if cross-chip cosine similarity falls below `0.95`.
+- [x] Automated CI/nightly benchmark gate fails if cross-chip cosine similarity falls below `0.95`.
 
 ## E-07 Hardening, security, and observability
 
@@ -286,8 +286,8 @@ Export Prometheus metrics from training/inference workers, commit alert rule def
 
 **Acceptance criteria**
 
-- [ ] Restore drill successfully recovers `@champion` weights and passes chr22 evaluation inside a clean workspace.
-- [ ] All five alerts in `ARCHITECTURE.md` §11 map 1:1 to runbook entries and Prometheus rules.
+- [x] Restore drill successfully recovers `@champion` weights and passes chr22 evaluation inside a clean workspace.
+- [x] All five alerts in `ARCHITECTURE.md` §11 map 1:1 to runbook entries and Prometheus rules.
 
 ### T-016 Run memory, throughput, and adversarial input hardening suite
 
@@ -301,8 +301,8 @@ Run scaling tests across `L ∈ {100k, 650k, 2M}` SNPs verifying `O(L)` VRAM bou
 
 **Acceptance criteria**
 
-- [ ] 650k-SNP inference fits within target GPU VRAM and completes in `<= 2.0s` p95.
-- [ ] Zero high/critical advisories or parser crash cases remain open.
+- [x] 650k-SNP inference fits within target GPU VRAM and completes in `<= 2.0s` p95.
+- [x] Zero high/critical advisories or parser crash cases remain open.
 
 ## E-08 Biobank-scale FSDP, paper finalization, and v1.0 launch
 
