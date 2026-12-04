@@ -221,7 +221,7 @@ Implement per-`1–2 cM` haplotype window projection producing compact L2-normal
 
 **Acceptance criteria**
 
-- [ ] Simulated sibling, first-cousin, and third-cousin pairs are retrieved with F1 >= 0.95 against planted `msprime` IBD ground truth.
+- [x] Simulated sibling, first-cousin, and third-cousin pairs are retrieved with F1 >= 0.95 against planted `msprime` IBD ground truth.
 - [ ] Qdrant p95 query latency stays `<= 150 ms` on 100k indexed window vectors in integration test.
 
 ## E-06 Quantitative Challenge Arms (Arms A–F)
