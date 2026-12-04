@@ -8,6 +8,14 @@ from pathlib import Path
 import pytest
 
 from genoformer.logger import StructuredLogger
+from genoformer.manifest import (
+    CanonicalManifest,
+    GeneticMap,
+    GeneticMapPoint,
+    ManifestBuilder,
+    RawVariant,
+    VariantSource,
+)
 from genoformer.tokenizer import (
     CHROM_TO_ID,
     STATE_VOCAB,
@@ -636,3 +644,116 @@ def test_external_canonical_manifest_adapter(tmp_path: Path) -> None:
     assert tokens.stats.strand_flipped_loci == 1
     assert tokens.bp == (1_000_100, 1_000_100, 1_200_300)
     assert tokens.cm == (1.05, 1.05, 1.30)
+
+
+def test_integration_with_real_canonical_manifest(tmp_path: Path) -> None:
+    """End-to-end integration with genoformer.manifest.CanonicalManifest (Parquet + mmap)."""
+    gmap = GeneticMap.from_points(
+        [
+            GeneticMapPoint("1", 500_000, 0.5),
+            GeneticMapPoint("1", 2_000_000, 2.0),
+            GeneticMapPoint("2", 1_000_000, 1.0),
+            GeneticMapPoint("2", 3_000_000, 3.0),
+            GeneticMapPoint("X", 5_000_000, 4.0),
+            GeneticMapPoint("X", 15_000_000, 12.0),
+        ]
+    )
+
+    # Multi-allelic splits at chr1:1_000_100 (A/G and A/C), palindromic A/T with alt_af=0.15
+    # (so ref_af = 0.85), palindromic C/G with alt_af=0.50, and chrX SNP.
+    v_shared_1 = RawVariant("1", 1_000_100, "A", "G", rsid="rs1001a", af=0.25)
+    v_shared_2 = RawVariant("1", 1_000_100, "A", "C", rsid="rs1001b", af=0.30)
+    v_pal_at = RawVariant("1", 1_200_300, "A", "T", rsid="rs1003", af=0.15)
+    v_anc_only = RawVariant("2", 2_500_400, "C", "G", rsid="rs1004", af=0.50)
+    v_chrx = RawVariant("X", 10_000_500, "G", "A", rsid="rs1006", af=0.30)
+
+    builder = ManifestBuilder(gmap)
+    built = builder.build(
+        [
+            VariantSource("1000g", [v_shared_1, v_shared_2, v_pal_at, v_anc_only, v_chrx]),
+            VariantSource(
+                "23andme_v5", [v_shared_1, v_shared_2, v_pal_at, v_chrx], chip_name="23andme_v5"
+            ),
+            VariantSource(
+                "ancestrydna_v2",
+                [v_shared_1, v_shared_2, v_pal_at, v_anc_only, v_chrx],
+                chip_name="ancestrydna_v2",
+            ),
+            VariantSource("ftdna", [v_shared_1, v_anc_only], chip_name="ftdna"),
+        ]
+    )
+    parquet_path = tmp_path / "canonical.parquet"
+    built.save_parquet(parquet_path)
+    built.close()
+
+    with CanonicalManifest.load_parquet(parquet_path) as manifest:
+        liftover = LiftoverMap.from_pairs(
+            {
+                ("1", 999_600): ("1", 1_000_100),
+                ("1", 1_199_800): ("1", 1_200_300),
+                ("X", 9_999_500): ("X", 10_000_500),
+            }
+        )
+        tokenizer = SNPTokenizer(manifest, liftover=liftover)
+
+        # 23andMe v5 (GRCh37): targets second multi-allelic split rs1001b (A/C -> TG on minus strand),
+        # palindromic rs1003 (TT on minus strand -> flips to AA 0/0 via 1 - af = 0.85), and chrX.
+        p_23 = tmp_path / "23v5.txt"
+        p_23.write_text(
+            "# 23andMe v5 build 37\n"
+            "rs1001b\t1\t999600\tTG\n"
+            "rs1003\t1\t1199800\tTT\n"
+            "rs1006\tX\t9999500\tG\n",
+            encoding="utf-8",
+        )
+
+        # AncestryDNA v2 (GRCh38): same sample on plus strand, omits rs1001a (on chip -> [MASK] if
+        # assumed_chip_mask set, or [UNPROBED] otherwise), includes 50/50 palindromic rs1004 -> [MASK].
+        p_anc = tmp_path / "ancv2.txt"
+        p_anc.write_text(
+            "#AncestryDNA raw data download V2.0 GRCh38\n"
+            "rsid\tchromosome\tposition\tallele1\tallele2\n"
+            "rs1001b\t1\t1000100\tA\tC\n"
+            "rs1003\t1\t1200300\tA\tA\n"
+            "rs1004\t2\t2500400\tC\tC\n"
+            "rs1006\t23\t10000500\tG\tG\n",
+            encoding="utf-8",
+        )
+
+        tok_23 = tokenizer.encode_dtc(
+            p_23,
+            observed_ref_afs={"rs1003": 0.14},
+            assumed_chip_mask="23andme_v5",
+        )
+        tok_anc = tokenizer.encode_dtc(
+            p_anc,
+            observed_ref_afs={"rs1003": 0.84, "rs1004": 0.50},
+        )
+
+        assert len(tok_23) == 5
+        # Locus order in CanonicalManifest: [chr1:1000100 A/C, chr1:1000100 A/G, chr1:1200300 A/T, chr2:2500400 C/G, chrX:10000500 G/A]
+        idx_ac = manifest.lookup_variant("1", 1_000_100, "A", "C")
+        idx_ag = manifest.lookup_variant("1", 1_000_100, "A", "G")
+        idx_at = manifest.lookup_variant("1", 1_200_300, "A", "T")
+        idx_cg = manifest.lookup_variant("2", 2_500_400, "C", "G")
+        idx_x = manifest.lookup_variant("X", 10_000_500, "G", "A")
+        assert idx_ac is not None and idx_ag is not None and idx_at is not None
+        assert idx_cg is not None and idx_x is not None
+
+        # Multi-allelic A/C selected accurately and parity holds with AncestryDNA v2:
+        assert tok_23.states[idx_ac.locus_id] == int(StateToken.HET_UNPHASED)
+        assert tok_anc.states[idx_ac.locus_id] == int(StateToken.HET_UNPHASED)
+
+        # Palindromic A/T (alt_af=0.15 -> ref_af=0.85) parity holds across strands:
+        assert tok_23.states[idx_at.locus_id] == int(StateToken.HOM_REF)
+        assert tok_anc.states[idx_at.locus_id] == int(StateToken.HOM_REF)
+
+        # chrX hemizygous vs diploid parity:
+        assert tok_23.states[idx_x.locus_id] == int(StateToken.HOM_REF)
+        assert tok_anc.states[idx_x.locus_id] == int(StateToken.HOM_REF)
+
+        # Unsubmitted on-chip probe rs1001a becomes [MASK]; off-chip rs1004 stays [UNPROBED] on 23andMe v5:
+        assert tok_23.states[idx_ag.locus_id] == int(StateToken.MASK)
+        assert tok_23.states[idx_cg.locus_id] == int(StateToken.UNPROBED)
+        assert tok_anc.states[idx_cg.locus_id] == int(StateToken.MASK)
+        assert tok_23.cm[idx_at.locus_id] == pytest.approx(1.2003)
