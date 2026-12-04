@@ -1,0 +1,99 @@
+\documentclass[tikz,border=8pt]{standalone}
+\usepackage{amsmath}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+
+\begin{document}
+\begin{tikzpicture}[
+  font=\sffamily\small,
+  >=Stealth,
+  box/.style={draw=black!75, rounded corners=4pt, align=center, inner sep=6pt, minimum height=1.1cm, fill=blue!6},
+  tok/.style={draw=teal!75!black, rounded corners=4pt, align=center, inner sep=6pt, minimum height=1.0cm, fill=teal!8},
+  head/.style={draw=orange!80!black, rounded corners=4pt, align=center, inner sep=5pt, minimum height=1.0cm, fill=orange!10},
+  grp/.style={draw=black!35, dashed, rounded corners=6pt, inner sep=9pt}
+]
+
+% Row 1: Input & Tokenization
+\node[box, fill=gray!10, text width=3.3cm] (inputs) {
+  \textbf{Heterogeneous Inputs}\\
+  23andMe (v3--v5),\\
+  AncestryDNA, FTDNA,\\
+  1000G / WGS VCF
+};
+
+\node[tok, right=0.8cm of inputs, text width=3.4cm] (harm) {
+  \textbf{Harmonizer}\\
+  GRCh38 Liftover,\\
+  Strand Flip, Canonical\\
+  Union Projection
+};
+
+\node[tok, right=0.8cm of harm, text width=5.1cm] (tok) {
+  \textbf{Factorized SNP Tokenizer}\\
+  $e_{\text{locus}} = E_{\text{chr}} + E_{\text{bp}} + E_{\text{cM}} + E_{\text{ref/alt}}$\\
+  {\scriptsize $s_i \in \{\texttt{0/0},\texttt{0/1},\texttt{1/1},\texttt{0|1},\texttt{1|0},$\\
+  $\texttt{[MASK]},\texttt{[UNPROBED]}\}$}
+};
+
+% Row 2: Hierarchical Backbone (Stage 1 left, Stage 2 right)
+\node[box, below=1.2cm of harm, xshift=1.1cm, text width=5.2cm] (stage1) {
+  \textbf{Stage 1: Local LD-Window Encoder}\\
+  Neighborhood Attention ($w \in [512, 1024]$, $O(L \cdot w)$)\\
+  Relative Bias $B(\Delta \log\text{bp}, \Delta \text{cM})$ + Chip Dropout
+};
+
+\node[box, right=1.8cm of stage1, text width=4.6cm] (stage2) {
+  \textbf{Stage 2: Chromosome-Arm Aggregator}\\
+  LD-Block $[\text{CLS}_{\text{block}}]$ Cross-Attention\\
+  Global Epistasis \& Population Context
+};
+
+% Row 3: Heads
+\node[head, below=1.4cm of stage1, xshift=-3.0cm, text width=2.3cm] (h_imp) {
+  \textbf{Imputation}\\
+  Dosage Logits\\
+  {\scriptsize Arm A: Beagle 5.4}
+};
+\node[head, right=0.35cm of h_imp, text width=2.3cm] (h_ph) {
+  \textbf{Phasing}\\
+  Phase Logits\\
+  {\scriptsize Arm B: SHAPEIT5}
+};
+\node[head, right=0.35cm of h_ph, text width=2.4cm] (h_ga) {
+  \textbf{Global / LAI}\\
+  Dirichlet + CRF\\
+  {\scriptsize Arms C, D: Gnomix}
+};
+\node[head, right=0.35cm of h_ga, text width=2.4cm] (h_ibd) {
+  \textbf{IBD Bi-Encoder}\\
+  1--2 cM L2 Vecs\\
+  {\scriptsize Arm E: KING}
+};
+\node[head, right=0.35cm of h_ibd, text width=2.4cm] (h_prs) {
+  \textbf{Polygenic Risk}\\
+  Non-linear PRS\\
+  {\scriptsize Arm F: LDpred2}
+};
+
+% Edges
+\draw[->, thick] (inputs) -- (harm);
+\draw[->, thick] (harm) -- (tok);
+\draw[->, thick] (tok.south) |- ($(stage1.north)+(0,0.45)$) -- (stage1.north);
+\draw[->, thick] (stage1) -- node[above, font=\scriptsize] {Block $[\text{CLS}]$} (stage2);
+
+\coordinate (bus1) at ($(h_imp.north)+(0,0.65)$);
+\coordinate (bus2) at ($(h_prs.north)+(0,0.40)$);
+
+\draw[->, thick] (stage1.south) |- (bus1) -| (h_imp.north);
+\draw[->, thick] (stage1.south) |- (bus1) -| (h_ph.north);
+\draw[->, thick] (stage1.south) |- (bus1) -| ($(h_ga.north)+(-0.25,0)$);
+\draw[->, thick] (stage1.south) |- (bus1) -| (h_ibd.north);
+
+\draw[->, thick] (stage2.south) |- (bus2) -| ($(h_ga.north)+(0.25,0)$);
+\draw[->, thick] (stage2.south) |- (bus2) -| (h_prs.north);
+
+\node[grp, fit=(harm)(tok), label=above:{\textbf{Cross-Chip Input Layer (Apache-2.0)}}] {};
+\node[grp, fit=(stage1)(stage2), label={[align=right]left:{\textbf{Hierarchical}\\\textbf{Backbone}}}] {};
+\node[grp, fit=(h_imp)(h_ph)(h_ga)(h_ibd)(h_prs), label=below:{\textbf{Multi-Task Heads \& Six Challenge Arms}}] {};
+
+\end{tikzpicture}
+\end{document}

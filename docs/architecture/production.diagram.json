@@ -1,0 +1,47 @@
+{
+  "title": "Genoformer training and inference platform (Phase 1 to Biobank Scale)",
+  "direction": "LR",
+  "nodes": [
+    { "id": "users", "icon": "onprem.client.Users", "label": "Researchers and DTC Kits" },
+    { "id": "sim_node", "icon": "onprem.compute.Server", "label": "Offline Sim Pipeline (msprime)" },
+    { "id": "s3", "icon": "aws.storage.SimpleStorageServiceS3", "label": "Object Storage (Zarr v3 and Weights)" },
+    { "id": "train_gpu", "icon": "onprem.compute.Server", "label": "Phase 1 Training and CLI (1-8x GPU)" },
+    { "id": "biobank_gpu", "icon": "aws.compute.EC2Instances", "label": "Phase 2 Scale (Multi-Node FSDP)" },
+    { "id": "mlflow", "icon": "onprem.mlops.Mlflow", "label": "MLflow (Runs and Registry)" },
+    { "id": "qdrant", "icon": "onprem.database.Qdrant", "label": "Vector Index (IBD Embeddings)" },
+    { "id": "prom", "icon": "onprem.monitoring.Prometheus", "label": "Prometheus (Metrics)" },
+    { "id": "grafana", "icon": "onprem.monitoring.Grafana", "label": "Grafana (Alerts)" },
+    { "id": "github", "icon": "onprem.vcs.Github", "label": "GitHub (mujakayadan/genoformer)" },
+    { "id": "ci", "icon": "onprem.ci.GithubActions", "label": "GitHub Actions (CI and pr-policy)" }
+  ],
+  "clusters": [
+    {
+      "label": "Data and Simulation Boundary (GPL-3.0 Isolated)",
+      "nodes": ["sim_node", "s3"]
+    },
+    {
+      "label": "Compute and Model Lifecycle",
+      "clusters": [
+        { "label": "Training and Inference", "nodes": ["train_gpu", "biobank_gpu"] },
+        { "label": "Experiment and Serving State", "nodes": ["mlflow", "qdrant"] }
+      ]
+    },
+    {
+      "label": "Observability and CI/CD",
+      "nodes": ["prom", "grafana", "github", "ci"]
+    }
+  ],
+  "edges": [
+    { "from": "sim_node", "to": "s3", "label": "Zarr v3 Shards", "style": "solid" },
+    { "from": "s3", "to": "train_gpu", "label": "Streaming Batches", "style": "bold" },
+    { "from": "s3", "to": "biobank_gpu", "label": "Streaming Batches", "style": "dashed" },
+    { "from": "users", "to": "train_gpu", "label": "DTC / VCF CLI", "style": "solid" },
+    { "from": "train_gpu", "to": "mlflow", "label": "Runs and Checkpoints", "style": "solid" },
+    { "from": "biobank_gpu", "to": "mlflow", "label": "Checkpoints", "style": "dashed" },
+    { "from": "train_gpu", "to": "qdrant", "label": "Haplotype Vectors", "style": "solid" },
+    { "from": "users", "to": "qdrant", "label": "IBD Query", "style": "dotted" },
+    { "from": "train_gpu", "to": "prom", "label": "OTel / Metrics", "style": "dotted" },
+    { "from": "prom", "to": "grafana", "label": "Alert Rules", "style": "solid" },
+    { "from": "github", "to": "ci", "label": "PR and Tag Triggers", "style": "solid" }
+  ]
+}
