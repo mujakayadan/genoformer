@@ -206,7 +206,7 @@ Implement `src/genoformer/model/heads.py` with masked dosage imputation head, he
 
 **Acceptance criteria**
 
-- [ ] All five heads train jointly in a multi-task smoke test without gradient explosion or NaN.
+- [x] All five heads train jointly in a multi-task smoke test without gradient explosion or NaN.
 - [ ] `genoformer predict` outputs valid imputed VCF/JSON, GA proportions, LAI painting intervals, and PRS scores in `<= 2.0s` p95 on GPU for 650k loci.
 
 ### T-011 Build IBD window bi-encoder and Qdrant vector search integration
