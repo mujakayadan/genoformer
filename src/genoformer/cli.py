@@ -357,6 +357,7 @@ def _execute_bench(config: BenchConfig, logger: StructuredLogger) -> dict[str, o
         checkpoint_path=config.checkpoint_path,
         cohort_dir=config.cohort_dir,
         seed=config.seed,
+        n_samples=config.n_samples,
         output_dir=config.output_dir,
     )
     report = runner.run_suite(arm=config.arm, context=context)
@@ -587,6 +588,9 @@ def bench_cmd(
         typer.Option("--output-dir", help="Optional benchmark report output directory."),
     ] = None,
     seed: Annotated[int, typer.Option("--seed", help="Deterministic evaluation seed.")] = 42,
+    n_samples: Annotated[
+        int, typer.Option("--n-samples", help="Number of samples per benchmark evaluation.")
+    ] = 256,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Validate arguments without running benchmarks.")
     ] = False,
@@ -602,6 +606,7 @@ def bench_cmd(
         cohort_dir=cohort_dir,
         output_dir=output_dir,
         seed=seed,
+        n_samples=n_samples,
         dry_run=dry_run,
     )
 
