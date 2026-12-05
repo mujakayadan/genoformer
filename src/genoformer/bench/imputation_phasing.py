@@ -18,6 +18,7 @@ from genoformer.bench.common import (
     load_eval_pretrain_model,
     validate_output_path,
 )
+from genoformer.data.tokens import PHASE_IGNORE_INDEX
 from genoformer.logger import StructuredLogger
 
 _MAF_COMMON_MIN = 0.05
@@ -556,6 +557,187 @@ def _phase_diploid_window_matching(
     return pred_h0, pred_h1
 
 
+def _fit_predict_phase_probe(
+    x_train: np.ndarray,
+    y_train: np.ndarray,
+    x_eval: np.ndarray,
+    *,
+    l2_reg: float = 1.0,
+) -> np.ndarray:
+    """Fit a deterministic ridge linear probe predicting heterozygous phase (0/1)."""
+    if x_eval.shape[0] == 0:
+        return np.zeros(0, dtype=np.int8)
+    if x_train.shape[0] == 0:
+        return np.zeros(x_eval.shape[0], dtype=np.int8)
+
+    x_mean = np.mean(x_train, axis=0, keepdims=True)
+    y_mean = float(np.mean(y_train))
+    x_centered = x_train - x_mean
+    y_centered = y_train - y_mean
+    n_features = x_train.shape[1]
+    gram = x_centered.T @ x_centered + l2_reg * np.eye(n_features, dtype=np.float64)
+    weights = np.linalg.solve(gram, x_centered.T @ y_centered)
+    scores = (x_eval - x_mean) @ weights + y_mean
+    return (scores >= 0.5).astype(np.int8)
+
+
+def _evaluate_phasing_checkpoint(
+    context: BenchmarkContext,
+    *,
+    log: StructuredLogger,
+) -> BenchmarkArmResult:
+    """Evaluate a trained Phase1PretrainModel checkpoint on Zarr v3 phasing haplotypes."""
+    import torch
+
+    if context.checkpoint_path is None or context.cohort_dir is None:
+        raise ValueError("checkpoint_path and cohort_dir must both be set")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(context.checkpoint_path, device, logger=log)
+    batch = load_eval_cohort_batch(
+        context.cohort_dir,
+        max_samples=context.n_samples,
+        max_loci=context.n_loci,
+        seed=context.seed,
+        logger=log,
+    )
+
+    total_samples, n_loci = batch.target_dosage.shape
+    if total_samples < 2:
+        raise ValueError("Need at least 2 samples in cohort_dir for train/eval phasing probe split")
+
+    mini_batch_size = min(16, total_samples)
+    token_chunks: list[np.ndarray] = []
+
+    with torch.inference_mode():
+        for start in range(0, total_samples, mini_batch_size):
+            end = min(total_samples, start + mini_batch_size)
+            states = torch.as_tensor(
+                batch.view_a.input_states[start:end], dtype=torch.long, device=device
+            )
+            chrom_ids = torch.as_tensor(
+                batch.chromosomes[start:end], dtype=torch.long, device=device
+            )
+            positions_bp = torch.as_tensor(
+                batch.positions_bp[start:end], dtype=torch.long, device=device
+            )
+            positions_cm = torch.as_tensor(
+                batch.positions_cm[start:end], dtype=torch.float32, device=device
+            )
+            ref_alleles = torch.as_tensor(
+                batch.ref_alleles[start:end], dtype=torch.long, device=device
+            )
+            alt_alleles = torch.as_tensor(
+                batch.alt_alleles[start:end], dtype=torch.long, device=device
+            )
+
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+            ):
+                backbone_out, _, _ = model(
+                    states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+            token_chunks.append(backbone_out.token_states.float().cpu().numpy())
+
+    token_states = np.concatenate(token_chunks, axis=0).astype(np.float64)
+    true_dosages = np.asarray(batch.target_dosage, dtype=np.int8)
+    target_phase = np.asarray(batch.target_phase, dtype=np.int64)
+    true_h0 = np.where(
+        true_dosages == 2,
+        1,
+        np.where(true_dosages == 1, (target_phase == 1).astype(np.int8), 0),
+    ).astype(np.int8)
+    true_h1 = (true_dosages - true_h0).astype(np.int8)
+
+    rng = np.random.default_rng(context.seed)
+    perm = rng.permutation(total_samples)
+    n_train = max(1, min(total_samples - 1, round(total_samples * 0.7)))
+    train_idx = perm[:n_train]
+    eval_idx = perm[n_train:]
+
+    train_het_mask = target_phase[train_idx] != PHASE_IGNORE_INDEX
+    x_train = token_states[train_idx][train_het_mask]
+    y_train = target_phase[train_idx][train_het_mask].astype(np.float64)
+
+    gf_h0 = true_h0[eval_idx].copy()
+    gf_h1 = true_h1[eval_idx].copy()
+    for local_i, sample_i in enumerate(eval_idx):
+        het_mask = target_phase[sample_i] != PHASE_IGNORE_INDEX
+        if np.any(het_mask):
+            pred_phase = _fit_predict_phase_probe(
+                x_train, y_train, token_states[sample_i, het_mask]
+            )
+            gf_h0[local_i, het_mask] = pred_phase
+            gf_h1[local_i, het_mask] = 1 - pred_phase
+
+    rand_rng = np.random.default_rng(context.seed + 2)
+    eval_true_h0 = true_h0[eval_idx]
+    eval_true_h1 = true_h1[eval_idx]
+    rand_h0 = eval_true_h0.copy()
+    rand_h1 = eval_true_h1.copy()
+    eval_het = eval_true_h0 != eval_true_h1
+    swap_mask = eval_het & (rand_rng.random(eval_true_h0.shape) < 0.5)
+    rand_h0[swap_mask], rand_h1[swap_mask] = eval_true_h1[swap_mask], eval_true_h0[swap_mask]
+
+    def _aggregate_eval_errors(pred_h0: np.ndarray, pred_h1: np.ndarray) -> dict[str, float]:
+        sers: list[float] = []
+        fers: list[float] = []
+        for idx in range(len(eval_idx)):
+            ser, fer = compute_switch_and_flip_errors(
+                eval_true_h0[idx], eval_true_h1[idx], pred_h0[idx], pred_h1[idx]
+            )
+            sers.append(ser)
+            fers.append(fer)
+        return {
+            "switch_error_rate": round(float(np.mean(sers)), 6),
+            "flip_error_rate": round(float(np.mean(fers)), 6),
+        }
+
+    gf_metrics = _aggregate_eval_errors(gf_h0, gf_h1)
+    random_metrics = _aggregate_eval_errors(rand_h0, rand_h1)
+    passed = gf_metrics["switch_error_rate"] <= _PHASING_SWITCH_ERROR_TARGET
+
+    notes = [
+        f"checkpoint={context.checkpoint_path}",
+        f"cohort_dir={context.cohort_dir}",
+        f"device={device}",
+        f"dtype={'bfloat16' if use_bf16 else 'float32'}",
+        f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+    ]
+
+    result = BenchmarkArmResult(
+        arm="phasing",
+        arm_id="Arm B",
+        passed=passed,
+        seed=context.seed,
+        n_samples=total_samples,
+        n_loci=n_loci,
+        metrics=gf_metrics,
+        baselines={"random_phase": random_metrics},
+        notes=notes,
+    )
+
+    if context.output_dir is not None:
+        export_json_report(result, context.output_dir / "arm_b_phasing.json")
+    if context.latex_dir is not None:
+        rows = [
+            {"Model": "Genoformer", **gf_metrics},
+            {"Model": "Random Phase", **random_metrics},
+        ]
+        export_latex_table(
+            rows,
+            caption="Challenge Arm B: Haplotype phasing switch and flip error rates.",
+            label="tab:arm_b_phasing",
+            path=context.latex_dir / "arm_b_phasing.tex",
+        )
+
+    log.info("Evaluated Challenge Arm B (checkpoint)", passed=passed, **gf_metrics)
+    return result
+
+
 def evaluate_phasing_arm(
     context: BenchmarkContext,
     *,
@@ -563,6 +745,8 @@ def evaluate_phasing_arm(
 ) -> BenchmarkArmResult:
     """Evaluate Challenge Arm B (switch error rate & flip error rate)."""
     log = logger or StructuredLogger("genoformer.bench.phasing")
+    if context.checkpoint_path is not None and context.cohort_dir is not None:
+        return _evaluate_phasing_checkpoint(context, log=log)
     n_loci = max(context.n_loci, 64)
     ref_haps, true_h0, true_h1, _ = _generate_ld_cohort(
         seed=context.seed + 101,

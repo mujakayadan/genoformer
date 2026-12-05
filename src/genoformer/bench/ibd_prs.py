@@ -1049,10 +1049,245 @@ def evaluate_cross_chip_ibd_arm(context: BenchmarkContext) -> BenchmarkArmResult
     return arm_result
 
 
+def _fit_predict_ridge_probe(
+    x_train: NDArray[np.float64],
+    y_train: NDArray[np.float64],
+    x_eval: NDArray[np.float64],
+    *,
+    ridge_lambda: float = 10.0,
+) -> NDArray[np.float64]:
+    """Fit a standardized L2-regularized ridge probe and return predictions on x_eval."""
+    mean_x = np.mean(x_train, axis=0, keepdims=True)
+    std_x = np.maximum(np.std(x_train, axis=0, keepdims=True), 1e-6)
+    z_train = (x_train - mean_x) / std_x
+    z_eval = (x_eval - mean_x) / std_x
+
+    y_mean = float(np.mean(y_train))
+    y_centered = y_train - y_mean
+
+    n_train, n_features = z_train.shape
+    gram = (z_train.T @ z_train) / float(n_train)
+    rhs = (z_train.T @ y_centered) / float(n_train)
+    weights = np.linalg.solve(gram + ridge_lambda * np.eye(n_features, dtype=np.float64), rhs)
+    return np.asarray(z_eval @ weights + y_mean, dtype=np.float64)
+
+
+def _synthesize_epistatic_traits_from_dosage(
+    dosages: NDArray[np.float64],
+    *,
+    seed: int,
+) -> tuple[NDArray[np.float64], NDArray[np.int64]]:
+    """Synthesize deterministic additive + epistatic traits from real Zarr v3 dosages."""
+    n_samples, n_loci = dosages.shape
+    if n_loci < 2:
+        raise ValueError(f"Need at least 2 loci to synthesize epistatic traits, got {n_loci}")
+
+    rng = np.random.default_rng(seed)
+    mean_g = np.mean(dosages, axis=0, keepdims=True)
+    std_g = np.maximum(np.std(dosages, axis=0, keepdims=True), 1e-6)
+    g_norm = (dosages - mean_g) / std_g
+
+    n_causal = min(12, n_loci)
+    causal_indices = rng.choice(n_loci, size=n_causal, replace=False)
+    beta_add = rng.normal(0.0, 0.25, size=n_causal)
+    linear_term = g_norm[:, causal_indices] @ beta_add
+
+    epistasis_weights = (0.95, -0.90, 0.85, -0.80)
+    epistatic_term = np.zeros(n_samples, dtype=np.float64)
+    for pair_idx, weight in enumerate(epistasis_weights):
+        i_pos = 2 * pair_idx
+        j_pos = i_pos + 1
+        if j_pos >= n_causal:
+            break
+        i_locus = int(causal_indices[i_pos])
+        j_locus = int(causal_indices[j_pos])
+        epistatic_term += weight * (g_norm[:, i_locus] * g_norm[:, j_locus])
+
+    signal = linear_term + epistatic_term + 0.35 * np.tanh(epistatic_term)
+    noise = rng.normal(0.0, 0.45, size=n_samples)
+    y_cont = np.asarray(signal + noise, dtype=np.float64)
+
+    threshold = float(np.percentile(y_cont, 65.0))
+    y_bin = (y_cont >= threshold).astype(np.int64)
+    return y_cont, y_bin
+
+
+def _evaluate_prs_from_checkpoint(
+    context: BenchmarkContext,
+) -> tuple[ArmFPRSResult, int, list[str]]:
+    """Evaluate a Phase1PretrainModel checkpoint on Zarr v3 genotypes for Arm F."""
+    import torch
+
+    if context.checkpoint_path is None or context.cohort_dir is None:
+        raise ValueError("checkpoint_path and cohort_dir must both be set")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(context.checkpoint_path, device, logger=_LOGGER)
+    batch = load_eval_cohort_batch(
+        context.cohort_dir,
+        max_samples=context.n_samples,
+        max_loci=context.n_loci,
+        seed=context.seed,
+        logger=_LOGGER,
+    )
+
+    total_samples, n_loci = batch.target_dosage.shape
+    if total_samples < 4:
+        raise ValueError(
+            f"Need at least 4 samples in cohort_dir for Arm F train/eval split, got {total_samples}"
+        )
+
+    mini_batch_size = min(16, total_samples)
+    emb_chunks: list[NDArray[np.float32]] = []
+    with torch.inference_mode():
+        for start in range(0, total_samples, mini_batch_size):
+            end = min(total_samples, start + mini_batch_size)
+            states = torch.as_tensor(
+                batch.view_a.input_states[start:end], dtype=torch.long, device=device
+            )
+            chrom_ids = torch.as_tensor(
+                batch.chromosomes[start:end], dtype=torch.long, device=device
+            )
+            positions_bp = torch.as_tensor(
+                batch.positions_bp[start:end], dtype=torch.long, device=device
+            )
+            positions_cm = torch.as_tensor(
+                batch.positions_cm[start:end], dtype=torch.float32, device=device
+            )
+            ref_alleles = torch.as_tensor(
+                batch.ref_alleles[start:end], dtype=torch.long, device=device
+            )
+            alt_alleles = torch.as_tensor(
+                batch.alt_alleles[start:end], dtype=torch.long, device=device
+            )
+
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+            ):
+                backbone_out, _, _ = model(
+                    states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+            emb_chunks.append(backbone_out.genome_embedding.float().cpu().numpy())
+
+    embeddings = np.concatenate(emb_chunks, axis=0).astype(np.float64)
+    dosages = np.asarray(batch.target_dosage, dtype=np.float64)
+    y_cont, y_bin = _synthesize_epistatic_traits_from_dosage(dosages, seed=context.seed)
+
+    rng = np.random.default_rng(context.seed)
+    perm = rng.permutation(total_samples)
+    n_train = max(2, min(total_samples - 2, round(total_samples * 0.7)))
+    train_idx = perm[:n_train]
+    eval_idx = perm[n_train:]
+
+    y_cont_train = y_cont[train_idx]
+    y_cont_eval = y_cont[eval_idx]
+    y_bin_eval = y_bin[eval_idx].copy()
+    if int(np.sum(y_bin_eval == 1)) == 0 or int(np.sum(y_bin_eval == 0)) == 0:
+        median_eval = float(np.median(y_cont_eval))
+        y_bin_eval = (y_cont_eval >= median_eval).astype(np.int64)
+        if int(np.sum(y_bin_eval == 1)) == 0 or int(np.sum(y_bin_eval == 0)) == 0:
+            order_eval = np.argsort(y_cont_eval, kind="mergesort")
+            y_bin_eval = np.zeros_like(y_bin_eval)
+            y_bin_eval[order_eval[len(order_eval) // 2 :]] = 1
+
+    gf_scores = _fit_predict_ridge_probe(embeddings[train_idx], y_cont_train, embeddings[eval_idx])
+    ld_scores = ldpred2_prs_baseline(dosages[train_idx], y_cont_train, dosages[eval_idx])
+    lin_scores = linear_prs_baseline(dosages[train_idx], y_cont_train, dosages[eval_idx])
+
+    overall_gf_auroc = compute_auroc(y_bin_eval, gf_scores)
+    overall_gf_r2 = compute_prs_r2(y_cont_eval, gf_scores)
+    overall_ld_auroc = compute_auroc(y_bin_eval, ld_scores)
+    overall_ld_r2 = compute_prs_r2(y_cont_eval, ld_scores)
+    overall_lin_auroc = compute_auroc(y_bin_eval, lin_scores)
+    overall_lin_r2 = compute_prs_r2(y_cont_eval, lin_scores)
+
+    anc_indices = np.argmax(np.asarray(batch.global_ancestry, dtype=np.float64), axis=-1)
+    eval_ancestries = tuple(
+        ANCESTRY_GROUPS[int(idx)] if int(idx) < len(ANCESTRY_GROUPS) else f"POP_{int(idx)}"
+        for idx in anc_indices[eval_idx]
+    )
+    anc_array = np.asarray(eval_ancestries)
+
+    per_ancestry: list[AncestryPRSMetrics] = []
+    non_eur_auroc_deltas: list[float] = []
+    non_eur_r2_deltas: list[float] = []
+    for anc in tuple(dict.fromkeys(eval_ancestries)):
+        mask = anc_array == anc
+        if int(np.sum(mask)) < 2:
+            continue
+        y_bin_sub = y_bin_eval[mask]
+        if int(np.sum(y_bin_sub == 1)) == 0 or int(np.sum(y_bin_sub == 0)) == 0:
+            continue
+        y_cont_sub = y_cont_eval[mask]
+        gf_sub = gf_scores[mask]
+        ld_sub = ld_scores[mask]
+        lin_sub = lin_scores[mask]
+
+        gf_a = compute_auroc(y_bin_sub, gf_sub)
+        gf_r = compute_prs_r2(y_cont_sub, gf_sub)
+        ld_a = compute_auroc(y_bin_sub, ld_sub)
+        ld_r = compute_prs_r2(y_cont_sub, ld_sub)
+        lin_a = compute_auroc(y_bin_sub, lin_sub)
+        lin_r = compute_prs_r2(y_cont_sub, lin_sub)
+
+        per_ancestry.append(
+            AncestryPRSMetrics(
+                ancestry=anc,
+                n_samples=int(np.sum(mask)),
+                genoformer_auroc=gf_a,
+                genoformer_r2=gf_r,
+                ldpred2_auroc=ld_a,
+                ldpred2_r2=ld_r,
+                linear_auroc=lin_a,
+                linear_r2=lin_r,
+            )
+        )
+        if anc != "EUR":
+            non_eur_auroc_deltas.append(gf_a - ld_a)
+            non_eur_r2_deltas.append(gf_r - ld_r)
+
+    auroc_delta = float(np.mean(non_eur_auroc_deltas)) if non_eur_auroc_deltas else 0.0
+    r2_delta = float(np.mean(non_eur_r2_deltas)) if non_eur_r2_deltas else 0.0
+    passed = (overall_gf_auroc >= overall_ld_auroc) and (overall_gf_r2 >= overall_ld_r2)
+
+    notes = [
+        f"checkpoint={context.checkpoint_path}",
+        f"cohort_dir={context.cohort_dir}",
+        f"device={device}",
+        f"dtype={'bfloat16' if use_bf16 else 'float32'}",
+        f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+    ]
+
+    result = ArmFPRSResult(
+        seed=context.seed,
+        n_train=len(train_idx),
+        n_test=len(eval_idx),
+        overall_genoformer_auroc=overall_gf_auroc,
+        overall_genoformer_r2=overall_gf_r2,
+        overall_ldpred2_auroc=overall_ld_auroc,
+        overall_ldpred2_r2=overall_ld_r2,
+        overall_linear_auroc=overall_lin_auroc,
+        overall_linear_r2=overall_lin_r2,
+        non_eur_auroc_delta_vs_ldpred2=auroc_delta,
+        non_eur_r2_delta_vs_ldpred2=r2_delta,
+        per_ancestry=tuple(per_ancestry),
+        passed=passed,
+    )
+    return result, n_loci, notes
+
+
 def evaluate_prs_arm(context: BenchmarkContext) -> BenchmarkArmResult:
     """Run Challenge Arm F within the shared BenchmarkRunner contract."""
     t0 = time.perf_counter()
-    res = evaluate_multi_ancestry_prs(seed=context.seed)
+    notes: list[str] = []
+    if context.checkpoint_path is not None and context.cohort_dir is not None:
+        res, n_loci, notes = _evaluate_prs_from_checkpoint(context)
+    else:
+        n_loci = context.n_loci
+        res = evaluate_multi_ancestry_prs(seed=context.seed)
     elapsed = round(time.perf_counter() - t0, 6)
 
     if context.latex_dir is not None:
@@ -1081,7 +1316,7 @@ def evaluate_prs_arm(context: BenchmarkContext) -> BenchmarkArmResult:
         passed=res.passed,
         seed=context.seed,
         n_samples=res.n_test,
-        n_loci=context.n_loci,
+        n_loci=n_loci,
         duration_seconds=elapsed,
         metrics={
             "overall_genoformer_auroc": res.overall_genoformer_auroc,
@@ -1100,6 +1335,7 @@ def evaluate_prs_arm(context: BenchmarkContext) -> BenchmarkArmResult:
             },
         },
         stratified_metrics=stratified,
+        notes=notes,
     )
     if context.output_dir is not None:
         export_json_report(
