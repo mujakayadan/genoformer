@@ -631,9 +631,9 @@ def test_compute_mlm_loss_class_balance_and_5k_config() -> None:
     assert float(balanced.item()) > float(unbalanced.item())
 
     cfg_5k = load_train_config(REPO_ROOT / "configs" / "phase1_rtx5070_5k.toml")
-    assert cfg_5k.loss.mlm_class_balance is True
+    assert cfg_5k.loss.mlm_class_balance is False
     assert cfg_5k.loss.phase_weight == pytest.approx(0.5)
-    assert cfg_5k.training.max_steps == 500
+    assert cfg_5k.training.max_steps == 2000
 
 
 def test_compute_phase_loss_and_training_with_phase_weight(tmp_path: Path) -> None:
