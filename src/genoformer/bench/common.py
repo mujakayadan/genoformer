@@ -132,7 +132,18 @@ def load_eval_pretrain_model(
         contrastive_dim=contrastive_dim,
         logger=logger,
     )
-    model.load_state_dict(loaded.tensors, strict=True)
+    incompat = model.load_state_dict(loaded.tensors, strict=False)
+    missing_non_phase = [k for k in incompat.missing_keys if not k.startswith("phase_head.")]
+    if missing_non_phase or incompat.unexpected_keys:
+        raise RuntimeError(
+            f"Checkpoint state_dict mismatch: missing={missing_non_phase}, "
+            f"unexpected={list(incompat.unexpected_keys)}"
+        )
+    if "phase_head.weight" in incompat.missing_keys:
+        import torch
+
+        torch.nn.init.zeros_(model.phase_head.weight)
+        torch.nn.init.zeros_(model.phase_head.bias)
     model.to(device)
     model.eval()
     return model

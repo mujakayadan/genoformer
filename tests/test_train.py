@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from pytest import CaptureFixture
 from torch import Tensor, nn
 
+from genoformer.data.tokens import PHASE_IGNORE_INDEX
 from genoformer.logger import StructuredLogger
 from genoformer.model.checkpoints import CheckpointIntegrityError, verify_checkpoint_manifest
 from genoformer.model.config import GenoformerModelConfig
@@ -38,6 +39,8 @@ from genoformer.train import (
     TrainingSectionConfig,
     compute_contrastive_loss,
     compute_cosine_warmup_lr,
+    compute_mlm_loss,
+    compute_phase_loss,
     load_train_config,
     main,
     run_training,
@@ -610,3 +613,72 @@ def test_train_fsdp_with_activation_checkpointing_and_safetensors_consolidation(
     finally:
         if dist.is_initialized():
             dist.destroy_process_group()
+
+
+def test_compute_mlm_loss_class_balance_and_5k_config() -> None:
+    """mlm_class_balance=True upweights rare 0/1 and 1/1 classes relative to majority 0/0."""
+    # 10 majority 0/0 tokens with confident correct logits, 1 rare 1/1 token with wrong logits.
+    targets = torch.tensor([[0] * 10 + [2]], dtype=torch.long)
+    mlm_mask = torch.ones_like(targets, dtype=torch.bool)
+    logits = torch.zeros((1, 11, 3), dtype=torch.float32)
+    logits[0, :10, 0] = 5.0  # confident correct on 0/0
+    logits[0, 10, 0] = 5.0  # confident wrong on 1/1
+
+    unbalanced = compute_mlm_loss(logits, targets, mlm_mask, class_balance=False)
+    balanced = compute_mlm_loss(logits, targets, mlm_mask, class_balance=True)
+    assert math.isfinite(float(unbalanced.item()))
+    assert math.isfinite(float(balanced.item()))
+    assert float(balanced.item()) > float(unbalanced.item())
+
+    cfg_5k = load_train_config(REPO_ROOT / "configs" / "phase1_rtx5070_5k.toml")
+    assert cfg_5k.loss.mlm_class_balance is True
+    assert cfg_5k.loss.phase_weight == pytest.approx(0.5)
+    assert cfg_5k.training.max_steps == 500
+
+
+def test_compute_phase_loss_and_training_with_phase_weight(tmp_path: Path) -> None:
+    """compute_phase_loss ignores PHASE_IGNORE_INDEX and phase_weight > 0 trains phase_head."""
+    all_ignored = torch.full((2, 4), PHASE_IGNORE_INDEX, dtype=torch.long)
+    phase_logits = torch.randn((2, 4, 2), dtype=torch.float32, requires_grad=True)
+    zero_loss = compute_phase_loss(phase_logits, all_ignored)
+    assert float(zero_loss.item()) == pytest.approx(0.0)
+    zero_loss.backward()
+
+    mixed_targets = torch.tensor([[0, 1, PHASE_IGNORE_INDEX, PHASE_IGNORE_INDEX]], dtype=torch.long)
+    logits_a = torch.tensor([[[4.0, -4.0], [-4.0, 4.0], [99.0, -99.0], [-99.0, 99.0]]])
+    logits_b = torch.tensor([[[4.0, -4.0], [-4.0, 4.0], [-99.0, 99.0], [99.0, -99.0]]])
+    assert float(compute_phase_loss(logits_a, mixed_targets).item()) == pytest.approx(
+        float(compute_phase_loss(logits_b, mixed_targets).item())
+    )
+
+    cohort_dir = _make_synthetic_chr22_cohort(
+        tmp_path / "cohort_phase",
+        samples=16,
+        loci=24,
+        shard_size=16,
+        seed=23,
+    )
+    base_cfg = _build_smoke_config(
+        cohort_dir,
+        tmp_path / "run_phase",
+        max_steps=2,
+        save_every_steps=2,
+        batch_size=4,
+    )
+    phase_cfg = base_cfg.model_copy(
+        update={
+            "loss": LossSectionConfig(
+                mlm_weight=1.0,
+                contrastive_weight=0.25,
+                contrastive_temperature=0.07,
+                mlm_class_balance=True,
+                phase_weight=0.5,
+            )
+        }
+    )
+    model = Phase1PretrainModel(phase_cfg.model)
+    init_phase_weight = model.phase_head.weight.detach().clone()
+
+    summary = run_training(phase_cfg, model=model)
+    assert summary.final_step == 2
+    assert not torch.allclose(model.phase_head.weight.detach().cpu(), init_phase_weight.cpu())

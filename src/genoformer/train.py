@@ -42,7 +42,7 @@ from genoformer.data.loader import (
     CollatedBatch,
     ZarrCohortDataset,
 )
-from genoformer.data.tokens import VENDOR_CHIPS, VendorChip
+from genoformer.data.tokens import PHASE_IGNORE_INDEX, VENDOR_CHIPS, VendorChip
 from genoformer.logger import StructuredLogger
 from genoformer.model.backbone import (
     BackboneOutput,
@@ -145,6 +145,8 @@ class LossSectionConfig(_StrictConfig):
     mlm_weight: float = Field(default=1.0, ge=0.0)
     contrastive_weight: float = Field(default=0.25, ge=0.0)
     contrastive_temperature: float = Field(default=0.07, gt=0.0)
+    mlm_class_balance: bool = False
+    phase_weight: float = Field(default=0.0, ge=0.0)
 
 
 class CheckpointSectionConfig(_StrictConfig):
@@ -253,6 +255,7 @@ class Phase1PretrainModel(nn.Module):
             nn.GELU(),
             nn.Linear(config.d_model, contrastive_dim),
         )
+        self.phase_head = nn.Linear(config.d_model, 2)
 
     def encode_view(
         self,
@@ -333,6 +336,7 @@ def compute_mlm_loss(
     target_dosage: Tensor,
     mlm_mask: Tensor,
     probe_mask: Tensor | None = None,
+    class_balance: bool = False,
 ) -> Tensor:
     """Compute masked genotype dosage cross-entropy loss over masked loci."""
     active_mask = mlm_mask.to(torch.bool)
@@ -344,7 +348,32 @@ def compute_mlm_loss(
 
     masked_logits = logits[active_mask].float()
     masked_targets = target_dosage[active_mask].to(dtype=torch.long)
-    return nnf.cross_entropy(masked_logits, masked_targets)
+    weight: Tensor | None = None
+    if class_balance and masked_targets.numel() > 0:
+        counts = torch.bincount(masked_targets.clamp(0, 2), minlength=3).float()
+        present = counts > 0
+        if bool(present.any()):
+            total = counts.sum()
+            inv_freq = torch.ones(3, dtype=torch.float32, device=masked_logits.device)
+            inv_freq[present] = (total / counts[present]).clamp(min=0.5, max=10.0)
+            inv_freq[present] = inv_freq[present] / inv_freq[present].mean()
+            weight = inv_freq
+    return nnf.cross_entropy(masked_logits, masked_targets, weight=weight)
+
+
+def compute_phase_loss(
+    phase_logits: Tensor,
+    target_phase: Tensor,
+) -> Tensor:
+    """Compute cross-entropy phasing loss over heterozygous loci, ignoring PHASE_IGNORE_INDEX."""
+    valid_mask = target_phase != PHASE_IGNORE_INDEX
+    if not bool(valid_mask.any()):
+        return phase_logits.float().sum() * 0.0
+    return nnf.cross_entropy(
+        phase_logits.float().reshape(-1, 2),
+        target_phase.to(dtype=torch.long).reshape(-1),
+        ignore_index=PHASE_IGNORE_INDEX,
+    )
 
 
 def compute_contrastive_loss(
@@ -678,7 +707,26 @@ def _compute_batch_losses(
             tuple[BackboneOutput, Tensor, Tensor],
             model(states_a, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles),
         )
-        mlm_loss = compute_mlm_loss(logits_a, target_dosage, mlm_mask_a, probe_mask_a)
+        mlm_loss = compute_mlm_loss(
+            logits_a,
+            target_dosage,
+            mlm_mask_a,
+            probe_mask_a,
+            class_balance=config.loss.mlm_class_balance,
+        )
+
+        phase_loss = torch.zeros((), dtype=torch.float32, device=device)
+        base_model = cast(
+            Phase1PretrainModel,
+            model.module if isinstance(model, DistributedDataParallel) else model,
+        )
+        target_phase: Tensor | None = None
+        if config.loss.phase_weight > 0.0:
+            target_phase = torch.as_tensor(batch.target_phase, dtype=torch.long, device=device)
+            phase_loss = compute_phase_loss(base_model.phase_head(out_a.token_states), target_phase)
+        else:
+            # Keep phase_head in the autograd graph with zero grad when DDP has find_unused_parameters=False.
+            phase_loss = base_model.phase_head(out_a.token_states).float().sum() * 0.0
 
         contrastive_loss = torch.zeros((), dtype=torch.float32, device=device)
         cross_chip_cos: float | None = None
@@ -690,8 +738,19 @@ def _compute_batch_losses(
                 tuple[BackboneOutput, Tensor, Tensor],
                 model(states_b, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles),
             )
-            mlm_loss_b = compute_mlm_loss(logits_b, target_dosage, mlm_mask_b, probe_mask_b)
+            mlm_loss_b = compute_mlm_loss(
+                logits_b,
+                target_dosage,
+                mlm_mask_b,
+                probe_mask_b,
+                class_balance=config.loss.mlm_class_balance,
+            )
             mlm_loss = 0.5 * (mlm_loss + mlm_loss_b)
+            if target_phase is not None:
+                phase_loss_b = compute_phase_loss(
+                    base_model.phase_head(out_b.token_states), target_phase
+                )
+                phase_loss = 0.5 * (phase_loss + phase_loss_b)
             contrastive_loss = compute_contrastive_loss(
                 proj_a,
                 proj_b,
@@ -706,7 +765,9 @@ def _compute_batch_losses(
                 cross_chip_cos = float(cos_vals.mean().item())
 
         total_loss = (
-            config.loss.mlm_weight * mlm_loss + config.loss.contrastive_weight * contrastive_loss
+            config.loss.mlm_weight * mlm_loss
+            + config.loss.contrastive_weight * contrastive_loss
+            + config.loss.phase_weight * phase_loss
         )
 
     return total_loss, mlm_loss.detach(), contrastive_loss.detach(), cross_chip_cos

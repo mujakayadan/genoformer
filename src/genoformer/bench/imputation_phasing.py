@@ -607,8 +607,10 @@ def _evaluate_phasing_checkpoint(
     if total_samples < 2:
         raise ValueError("Need at least 2 samples in cohort_dir for train/eval phasing probe split")
 
+    has_trained_phase_head = bool(model.phase_head.weight.detach().abs().max().item() > 0.0)
     mini_batch_size = min(16, total_samples)
     token_chunks: list[np.ndarray] = []
+    phase_head_chunks: list[np.ndarray] = []
 
     with torch.inference_mode():
         for start in range(0, total_samples, mini_batch_size):
@@ -640,6 +642,9 @@ def _evaluate_phasing_checkpoint(
                 backbone_out, _, _ = model(
                     states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
                 )
+                if has_trained_phase_head:
+                    phase_logits = model.phase_head(backbone_out.token_states)
+                    phase_head_chunks.append(phase_logits.argmax(dim=-1).cpu().numpy())
             token_chunks.append(backbone_out.token_states.float().cpu().numpy())
 
     token_states = np.concatenate(token_chunks, axis=0).astype(np.float64)
@@ -662,16 +667,30 @@ def _evaluate_phasing_checkpoint(
     x_train = token_states[train_idx][train_het_mask]
     y_train = target_phase[train_idx][train_het_mask].astype(np.float64)
 
-    gf_h0 = true_h0[eval_idx].copy()
-    gf_h1 = true_h1[eval_idx].copy()
+    probe_h0 = true_h0[eval_idx].copy()
+    probe_h1 = true_h1[eval_idx].copy()
     for local_i, sample_i in enumerate(eval_idx):
         het_mask = target_phase[sample_i] != PHASE_IGNORE_INDEX
         if np.any(het_mask):
             pred_phase = _fit_predict_phase_probe(
                 x_train, y_train, token_states[sample_i, het_mask]
             )
-            gf_h0[local_i, het_mask] = pred_phase
-            gf_h1[local_i, het_mask] = 1 - pred_phase
+            probe_h0[local_i, het_mask] = pred_phase
+            probe_h1[local_i, het_mask] = 1 - pred_phase
+
+    if has_trained_phase_head:
+        phase_head_preds = np.concatenate(phase_head_chunks, axis=0).astype(np.int8)
+        gf_h0 = true_h0[eval_idx].copy()
+        gf_h1 = true_h1[eval_idx].copy()
+        for local_i, sample_i in enumerate(eval_idx):
+            het_mask = target_phase[sample_i] != PHASE_IGNORE_INDEX
+            if np.any(het_mask):
+                pred_phase = phase_head_preds[sample_i, het_mask]
+                gf_h0[local_i, het_mask] = pred_phase
+                gf_h1[local_i, het_mask] = 1 - pred_phase
+    else:
+        gf_h0 = probe_h0
+        gf_h1 = probe_h1
 
     rand_rng = np.random.default_rng(context.seed + 2)
     eval_true_h0 = true_h0[eval_idx]
@@ -698,6 +717,9 @@ def _evaluate_phasing_checkpoint(
 
     gf_metrics = _aggregate_eval_errors(gf_h0, gf_h1)
     random_metrics = _aggregate_eval_errors(rand_h0, rand_h1)
+    baselines: dict[str, dict[str, float]] = {"random_phase": random_metrics}
+    if has_trained_phase_head:
+        baselines["linear_probe"] = _aggregate_eval_errors(probe_h0, probe_h1)
     passed = gf_metrics["switch_error_rate"] <= _PHASING_SWITCH_ERROR_TARGET
 
     notes = [
@@ -706,6 +728,7 @@ def _evaluate_phasing_checkpoint(
         f"device={device}",
         f"dtype={'bfloat16' if use_bf16 else 'float32'}",
         f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+        f"phase_source={'phase_head' if has_trained_phase_head else 'linear_probe'}",
     ]
 
     result = BenchmarkArmResult(
@@ -716,7 +739,7 @@ def _evaluate_phasing_checkpoint(
         n_samples=total_samples,
         n_loci=n_loci,
         metrics=gf_metrics,
-        baselines={"random_phase": random_metrics},
+        baselines=baselines,
         notes=notes,
     )
 
