@@ -16,7 +16,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+import numpy as np
 
 from scripts.sim.zarr_io import (
     ZARR_SCHEMA_VERSION,
@@ -296,12 +298,99 @@ def _sample_from_cdf(rng: random.Random, cdf: Sequence[float]) -> int:
     return len(cdf) - 1
 
 
-def _simulate_coalescent_shard(
+@dataclass(slots=True)
+class _CoalescentCohort:
+    """One coalescent simulation shared by every shard (identical loci across shards)."""
+
+    ts: Any
+    geno: np.ndarray
+    selected_indices: list[int]
+    versions: dict[str, str]
+    sample_order: list[int]
+
+
+def _simulate_coalescent_cohort(
     config: SimulationConfig,
     chrom_name: str,
+) -> _CoalescentCohort:
+    """Run a single msprime/stdpopsim simulation for all samples and select loci once."""
+    msprime = importlib.import_module("msprime")
+    n_samples = config.samples
+    sim_seed = config.seed
+    if config.engine == "stdpopsim":
+        stdpopsim = importlib.import_module("stdpopsim")
+        species = stdpopsim.get_species("HomSap")
+        contig_kwargs: dict[str, int] = {}
+        if config.left is not None:
+            contig_kwargs["left"] = config.left
+        if config.right is not None:
+            contig_kwargs["right"] = config.right
+        contig = species.get_contig(f"chr{chrom_name}", **contig_kwargs)
+        model = species.get_demographic_model(config.demographic_model)
+        sampling_pops = [pop for pop in model.populations if getattr(pop, "allow_samples", True)]
+        if not sampling_pops:
+            raise RuntimeError(f"Model {config.demographic_model!r} has no sampling populations")
+        pop_samples = {pop.name: n_samples // len(sampling_pops) for pop in sampling_pops}
+        first_pop = sampling_pops[0].name
+        pop_samples[first_pop] += n_samples - sum(pop_samples.values())
+        sim_engine = stdpopsim.get_engine("msprime")
+        ts = sim_engine.simulate(model, contig, pop_samples, seed=sim_seed)
+        versions = {
+            "msprime_version": str(getattr(msprime, "__version__", "unknown")),
+            "stdpopsim_version": str(getattr(stdpopsim, "__version__", "unknown")),
+        }
+    else:
+        demography = msprime.Demography.isolated_model([10_000])
+        ts = msprime.sim_ancestry(
+            samples=n_samples,
+            demography=demography,
+            sequence_length=1_000_000,
+            recombination_rate=1e-8,
+            random_seed=sim_seed,
+        )
+        ts = msprime.sim_mutations(ts, rate=1.2e-8, random_seed=sim_seed + 1)
+        versions = {
+            "msprime_version": str(getattr(msprime, "__version__", "unknown")),
+        }
+
+    geno = np.asarray(ts.genotype_matrix())
+    if geno.shape[0] == 0:
+        raise RuntimeError("Coalescent simulation produced 0 segregating sites")
+
+    if config.min_maf > 0.0:
+        is_biallelic = (geno.min(axis=1) >= 0) & (geno.max(axis=1) <= 1)
+        n_haps = int(geno.shape[1])
+        minor_count = geno.sum(axis=1)
+        over_half = minor_count * 2 > n_haps
+        minor_count[over_half] = n_haps - minor_count[over_half]
+        maf = minor_count / n_haps
+        keep_mask = is_biallelic & (maf >= config.min_maf)
+        kept_indices = [idx for idx, keep in enumerate(keep_mask.tolist()) if keep]
+        if not kept_indices:
+            raise RuntimeError(
+                f"Coalescent simulation produced 0 biallelic sites with MAF >= {config.min_maf}"
+            )
+        selected_indices = kept_indices[: config.loci]
+    else:
+        selected_indices = list(range(min(int(geno.shape[0]), config.loci)))
+
+    # Shuffle individuals across shards so shards are not population-homogeneous
+    # (stdpopsim emits samples grouped by population).
+    order = np.random.default_rng(config.seed).permutation(n_samples)
+    return _CoalescentCohort(
+        ts=ts,
+        geno=geno,
+        selected_indices=selected_indices,
+        versions=versions,
+        sample_order=[int(v) for v in order.tolist()],
+    )
+
+
+def _extract_coalescent_shard(
+    cohort: _CoalescentCohort,
     chrom_num: int,
-    n_samples: int,
-    shard_seed: int,
+    start: int,
+    stop: int,
 ) -> tuple[
     int,
     list[int],
@@ -322,65 +411,12 @@ def _simulate_coalescent_shard(
     list[int],
     dict[str, str],
 ]:
-    """Run offline msprime/stdpopsim coalescent simulation in an isolated environment."""
-    msprime = importlib.import_module("msprime")
-    if config.engine == "stdpopsim":
-        stdpopsim = importlib.import_module("stdpopsim")
-        species = stdpopsim.get_species("HomSap")
-        contig_kwargs: dict[str, int] = {}
-        if config.left is not None:
-            contig_kwargs["left"] = config.left
-        if config.right is not None:
-            contig_kwargs["right"] = config.right
-        contig = species.get_contig(f"chr{chrom_name}", **contig_kwargs)
-        model = species.get_demographic_model(config.demographic_model)
-        sampling_pops = [pop for pop in model.populations if getattr(pop, "allow_samples", True)]
-        if not sampling_pops:
-            raise RuntimeError(f"Model {config.demographic_model!r} has no sampling populations")
-        pop_samples = {pop.name: n_samples // len(sampling_pops) for pop in sampling_pops}
-        first_pop = sampling_pops[0].name
-        pop_samples[first_pop] += n_samples - sum(pop_samples.values())
-        sim_engine = stdpopsim.get_engine("msprime")
-        ts = sim_engine.simulate(model, contig, pop_samples, seed=shard_seed)
-        versions = {
-            "msprime_version": str(getattr(msprime, "__version__", "unknown")),
-            "stdpopsim_version": str(getattr(stdpopsim, "__version__", "unknown")),
-        }
-    else:
-        demography = msprime.Demography.isolated_model([10_000])
-        ts = msprime.sim_ancestry(
-            samples=n_samples,
-            demography=demography,
-            sequence_length=1_000_000,
-            recombination_rate=1e-8,
-            random_seed=shard_seed,
-        )
-        ts = msprime.sim_mutations(ts, rate=1.2e-8, random_seed=shard_seed + 1)
-        versions = {
-            "msprime_version": str(getattr(msprime, "__version__", "unknown")),
-        }
-
-    geno = ts.genotype_matrix()
-    if geno.shape[0] == 0:
-        raise RuntimeError("Coalescent simulation produced 0 segregating sites")
-
+    """Slice one shard (a subset of individuals, shared loci) from the cohort simulation."""
+    ts = cohort.ts
+    selected_indices = cohort.selected_indices
+    shard_samples = cohort.sample_order[start:stop]
+    n_samples = len(shard_samples)
     all_sites = list(ts.sites())
-    if config.min_maf > 0.0:
-        is_biallelic = (geno.min(axis=1) >= 0) & (geno.max(axis=1) <= 1)
-        n_haps = int(geno.shape[1])
-        minor_count = geno.sum(axis=1)
-        over_half = minor_count * 2 > n_haps
-        minor_count[over_half] = n_haps - minor_count[over_half]
-        maf = minor_count / n_haps
-        keep_mask = is_biallelic & (maf >= config.min_maf)
-        kept_indices = [idx for idx, keep in enumerate(keep_mask.tolist()) if keep]
-        if not kept_indices:
-            raise RuntimeError(
-                f"Coalescent simulation produced 0 biallelic sites with MAF >= {config.min_maf}"
-            )
-        selected_indices = kept_indices[: config.loci]
-    else:
-        selected_indices = list(range(min(int(geno.shape[0]), config.loci)))
 
     loci = len(selected_indices)
     positions_bp = [int(all_sites[idx].position) for idx in selected_indices]
@@ -389,22 +425,22 @@ def _simulate_coalescent_shard(
     ref_alleles = [ord("A")] * loci
     alt_alleles = [ord("G")] * loci
 
-    haplotypes_flat: list[int] = [0] * (n_samples * loci * 2)
-    for out_locus, site_idx in enumerate(selected_indices):
-        for sample_idx in range(n_samples):
-            flat_pos = (sample_idx * loci + out_locus) * 2
-            haplotypes_flat[flat_pos] = int(geno[site_idx, sample_idx * 2]) & 1
-            haplotypes_flat[flat_pos + 1] = int(geno[site_idx, sample_idx * 2 + 1]) & 1
+    hap_cols = np.empty(n_samples * 2, dtype=np.int64)
+    hap_cols[0::2] = np.asarray(shard_samples, dtype=np.int64) * 2
+    hap_cols[1::2] = np.asarray(shard_samples, dtype=np.int64) * 2 + 1
+    sub = cohort.geno[np.asarray(selected_indices, dtype=np.int64)][:, hap_cols] & 1
+    haplotypes = sub.reshape(loci, n_samples, 2).transpose(1, 0, 2)
+    haplotypes_flat = np.ascontiguousarray(haplotypes).astype(np.uint8).ravel().tolist()
 
     sample_nodes = list(ts.samples())
     lai_flat: list[int] = [0] * (n_samples * loci * 2)
     global_ancestry_flat: list[float] = [0.0] * (n_samples * len(POPULATIONS))
-    for sample_idx in range(n_samples):
-        pop0 = min(int(ts.node(sample_nodes[sample_idx * 2]).population), len(POPULATIONS) - 1)
-        pop1 = min(int(ts.node(sample_nodes[sample_idx * 2 + 1]).population), len(POPULATIONS) - 1)
-        global_ancestry_flat[sample_idx * len(POPULATIONS) + pop0] += 0.5
-        global_ancestry_flat[sample_idx * len(POPULATIONS) + pop1] += 0.5
-        base = sample_idx * loci * 2
+    for local_idx, global_idx in enumerate(shard_samples):
+        pop0 = min(int(ts.node(sample_nodes[global_idx * 2]).population), len(POPULATIONS) - 1)
+        pop1 = min(int(ts.node(sample_nodes[global_idx * 2 + 1]).population), len(POPULATIONS) - 1)
+        global_ancestry_flat[local_idx * len(POPULATIONS) + pop0] += 0.5
+        global_ancestry_flat[local_idx * len(POPULATIONS) + pop1] += 0.5
+        base = local_idx * loci * 2
         for locus in range(loci):
             lai_flat[base + locus * 2] = pop0
             lai_flat[base + locus * 2 + 1] = pop1
@@ -414,7 +450,15 @@ def _simulate_coalescent_shard(
         "ftdna": [1 if (i % 5 != 0) else 0 for i in range(loci)],
     }
 
-    ibd_segs = ts.ibd_segments(min_span=10_000, store_segments=True)
+    # IBD restricted to pairs inside this shard keeps cost linear in shard count.
+    node_to_local: dict[int, tuple[int, int]] = {}
+    within_nodes: list[int] = []
+    for local_idx, global_idx in enumerate(shard_samples):
+        for hap in (0, 1):
+            node_id = int(sample_nodes[global_idx * 2 + hap])
+            node_to_local[node_id] = (local_idx, hap)
+            within_nodes.append(node_id)
+    ibd_segs = ts.ibd_segments(within=within_nodes, min_span=10_000, store_segments=True)
     ibd_sa: list[int] = []
     ibd_sb: list[int] = []
     ibd_sbp: list[int] = []
@@ -423,14 +467,16 @@ def _simulate_coalescent_shard(
     ibd_ha: list[int] = []
     ibd_hb: list[int] = []
     for (node_a, node_b), seg_list in ibd_segs.items():
+        local_a, hap_a = node_to_local[int(node_a)]
+        local_b, hap_b = node_to_local[int(node_b)]
         for seg in seg_list:
-            ibd_sa.append(int(node_a // 2))
-            ibd_sb.append(int(node_b // 2))
+            ibd_sa.append(local_a)
+            ibd_sb.append(local_b)
             ibd_sbp.append(int(seg.left))
             ibd_ebp.append(int(seg.right))
             ibd_scm.append(round((float(seg.right) - float(seg.left)) / 1_000_000.0, 6))
-            ibd_ha.append(int(node_a % 2))
-            ibd_hb.append(int(node_b % 2))
+            ibd_ha.append(hap_a)
+            ibd_hb.append(hap_b)
 
     return (
         loci,
@@ -450,7 +496,7 @@ def _simulate_coalescent_shard(
         ibd_scm,
         ibd_ha,
         ibd_hb,
-        versions,
+        dict(cohort.versions),
     )
 
 
@@ -474,6 +520,8 @@ def run_simulation(config: SimulationConfig) -> SimulationSummary:
     shard_names: list[str] = []
     remaining = config.samples
     shard_idx = 0
+    shard_start = 0
+    cohort = None if config.engine == "mock" else _simulate_coalescent_cohort(config, chrom_name)
 
     base_pos_bp, base_pos_cm, base_chroms, base_ref, base_alt, base_chips = _generate_loci_metadata(
         config.loci, chrom_num, config.seed
@@ -509,6 +557,8 @@ def run_simulation(config: SimulationConfig) -> SimulationSummary:
             ) = _generate_mock_shard_arrays(n_shard, loci, pos_bp, pos_cm, shard_seed)
             extra_attrs: dict[str, object] = {}
         else:
+            if cohort is None:
+                raise RuntimeError("Coalescent cohort was not simulated")
             (
                 loci,
                 pos_bp,
@@ -528,7 +578,7 @@ def run_simulation(config: SimulationConfig) -> SimulationSummary:
                 ibd_ha,
                 ibd_hb,
                 versions,
-            ) = _simulate_coalescent_shard(config, chrom_name, chrom_num, n_shard, shard_seed)
+            ) = _extract_coalescent_shard(cohort, chrom_num, shard_start, shard_start + n_shard)
             extra_attrs = dict(versions)
 
         root_attrs: dict[str, object] = {
@@ -629,6 +679,7 @@ def run_simulation(config: SimulationConfig) -> SimulationSummary:
 
         shard_names.append(shard_name)
         remaining -= n_shard
+        shard_start += n_shard
         shard_idx += 1
 
     manifest_path = write_sha256_manifest(config.output_dir, shard_names)
