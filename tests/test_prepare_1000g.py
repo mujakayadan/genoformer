@@ -153,3 +153,37 @@ def test_validate_https_url_rejects_non_https() -> None:
         mod._validate_https_url("http://example.com/test.vcf.gz")
     with pytest.raises(ValueError, match="https://"):
         mod._validate_https_url("file:///etc/passwd")
+
+
+def test_split_zarr_cohort_is_disjoint_and_verified(tmp_path: Path) -> None:
+    mod = _load_prepare_module()
+    panel_path = tmp_path / "test.panel"
+    vcf_path = tmp_path / "test_chr22.vcf.gz"
+    cohort_dir = tmp_path / "cohort_in"
+    split_dir = tmp_path / "cohort_split"
+
+    _write_synthetic_panel(panel_path)
+    _write_synthetic_vcf_gz(vcf_path)
+    mod.prepare_from_local_files(vcf_path, panel_path, cohort_dir, target_loci=3, min_maf=0.05)
+
+    summary = mod.split_zarr_cohort(
+        cohort_dir,
+        split_dir,
+        seed=42,
+        train_samples=7,
+        train_shard_size=4,
+    )
+    assert summary["train"]["n_samples"] == 7
+    assert summary["train"]["n_shards"] == 2
+    assert summary["val"]["n_samples"] == 3
+    assert summary["val"]["n_shards"] == 1
+
+    train_dir = split_dir / "train"
+    val_dir = split_dir / "val"
+    assert verify_cohort_manifest(train_dir) is True
+    assert verify_cohort_manifest(val_dir) is True
+
+    train_ds = ZarrCohortDataset(train_dir, verify_manifest=True)
+    val_ds = ZarrCohortDataset(val_dir, verify_manifest=True)
+    assert len(list(train_ds)) == 7
+    assert len(list(val_ds)) == 3

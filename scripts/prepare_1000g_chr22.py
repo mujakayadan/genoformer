@@ -73,31 +73,81 @@ def parse_sample_panel(lines: Iterable[str]) -> dict[str, str]:
     return sample_to_pop
 
 
-def _build_cohort_manifest(cohort_dir: Path, shard_name: str) -> dict[str, object]:
-    """Compute SHA-256 and byte sizes for all files inside a Zarr v3 shard."""
-    shard_dir = cohort_dir / shard_name
-    files_map: dict[str, dict[str, object]] = {}
-    for file_path in sorted(p for p in shard_dir.rglob("*") if p.is_file()):
-        rel = file_path.relative_to(shard_dir).as_posix()
-        digest = hashlib.sha256()
-        size_bytes = 0
-        with file_path.open("rb") as handle:
-            while chunk := handle.read(65536):
-                digest.update(chunk)
-                size_bytes += len(chunk)
-        files_map[rel] = {
-            "sha256": digest.hexdigest(),
-            "size_bytes": size_bytes,
-        }
+def _build_cohort_manifest(cohort_dir: Path, shard_names: str | Iterable[str]) -> dict[str, object]:
+    """Compute SHA-256 and byte sizes for all files inside one or more Zarr v3 shards."""
+    names = [shard_names] if isinstance(shard_names, str) else list(shard_names)
+    shards_map: dict[str, dict[str, object]] = {}
+    for shard_name in names:
+        shard_dir = cohort_dir / shard_name
+        files_map: dict[str, dict[str, object]] = {}
+        for file_path in sorted(p for p in shard_dir.rglob("*") if p.is_file()):
+            rel = file_path.relative_to(shard_dir).as_posix()
+            digest = hashlib.sha256()
+            size_bytes = 0
+            with file_path.open("rb") as handle:
+                while chunk := handle.read(65536):
+                    digest.update(chunk)
+                    size_bytes += len(chunk)
+            files_map[rel] = {
+                "sha256": digest.hexdigest(),
+                "size_bytes": size_bytes,
+            }
+        shards_map[shard_name] = {"files": files_map}
     return {
         "genoformer_zarr_schema": SUPPORTED_ZARR_SCHEMA,
         "hash_algorithm": "sha256",
-        "shards": {
-            shard_name: {
-                "files": files_map,
-            }
-        },
+        "shards": shards_map,
     }
+
+
+def _write_zarr_shard(
+    cohort_dir: Path,
+    shard_id: str,
+    *,
+    haplotypes: np.ndarray,
+    lai_tracts: np.ndarray,
+    global_ancestry: np.ndarray,
+    chromosomes: np.ndarray,
+    positions_bp: np.ndarray,
+    positions_cm: np.ndarray,
+    ref_alleles: np.ndarray,
+    alt_alleles: np.ndarray,
+    chrom_label: str,
+    populations: list[str],
+    min_maf: float,
+    assembly: str = "GRCh37",
+    source: str = "1000_genomes_phase3",
+) -> Path:
+    """Write one Zarr v3 cohort shard conforming to `genoformer_zarr_schema = "1.0"`."""
+    n_samples = int(haplotypes.shape[0])
+    n_loci = int(haplotypes.shape[1])
+    n_pops = int(global_ancestry.shape[1])
+
+    cohort_dir.mkdir(parents=True, exist_ok=True)
+    shard_dir = cohort_dir / f"{shard_id}.zarr"
+    group = zarr.open_group(str(shard_dir), mode="w", zarr_format=3)
+    group.attrs["genoformer_zarr_schema"] = SUPPORTED_ZARR_SCHEMA
+    group.attrs["shard_id"] = shard_id
+    group.attrs["assembly"] = assembly
+    group.attrs["source"] = source
+    group.attrs["chromosome"] = chrom_label
+    group.attrs["populations"] = populations
+    group.attrs["n_samples"] = n_samples
+    group.attrs["n_loci"] = n_loci
+    group.attrs["min_maf"] = float(min_maf)
+    group.attrs["created_utc"] = datetime.now(tz=UTC).isoformat()
+
+    sample_chunk = min(n_samples, 256)
+    locus_chunk = min(n_loci, 256)
+    group.create_array("haplotypes", data=haplotypes, chunks=(sample_chunk, locus_chunk, 2))
+    group.create_array("lai_tracts", data=lai_tracts, chunks=(sample_chunk, locus_chunk, 2))
+    group.create_array("global_ancestry", data=global_ancestry, chunks=(sample_chunk, n_pops))
+    group.create_array("chromosomes", data=chromosomes, chunks=(locus_chunk,))
+    group.create_array("positions_bp", data=positions_bp, chunks=(locus_chunk,))
+    group.create_array("positions_cm", data=positions_cm, chunks=(locus_chunk,))
+    group.create_array("ref_alleles", data=ref_alleles, chunks=(locus_chunk,))
+    group.create_array("alt_alleles", data=alt_alleles, chunks=(locus_chunk,))
+    return shard_dir
 
 
 def _parse_variant_line(
@@ -241,30 +291,21 @@ def convert_vcf_stream_to_zarr(
     ref_arr = np.asarray(ref_codes, dtype=np.uint8)
     alt_arr = np.asarray(alt_codes, dtype=np.uint8)
 
-    output_dir.mkdir(parents=True, exist_ok=True)
-    shard_dir = output_dir / f"{shard_id}.zarr"
-    group = zarr.open_group(str(shard_dir), mode="w", zarr_format=3)
-    group.attrs["genoformer_zarr_schema"] = SUPPORTED_ZARR_SCHEMA
-    group.attrs["shard_id"] = shard_id
-    group.attrs["assembly"] = "GRCh37"
-    group.attrs["source"] = "1000_genomes_phase3"
-    group.attrs["chromosome"] = chrom_label
-    group.attrs["populations"] = list(SUPER_POPS)
-    group.attrs["n_samples"] = n_samples
-    group.attrs["n_loci"] = n_loci
-    group.attrs["min_maf"] = float(min(mafs))
-    group.attrs["created_utc"] = datetime.now(tz=UTC).isoformat()
-
-    sample_chunk = min(n_samples, 256)
-    locus_chunk = min(n_loci, 256)
-    group.create_array("haplotypes", data=haplotypes, chunks=(sample_chunk, locus_chunk, 2))
-    group.create_array("lai_tracts", data=lai_tracts, chunks=(sample_chunk, locus_chunk, 2))
-    group.create_array("global_ancestry", data=global_ancestry, chunks=(sample_chunk, n_pops))
-    group.create_array("chromosomes", data=chrom_arr, chunks=(locus_chunk,))
-    group.create_array("positions_bp", data=pos_bp_arr, chunks=(locus_chunk,))
-    group.create_array("positions_cm", data=pos_cm_arr, chunks=(locus_chunk,))
-    group.create_array("ref_alleles", data=ref_arr, chunks=(locus_chunk,))
-    group.create_array("alt_alleles", data=alt_arr, chunks=(locus_chunk,))
+    shard_dir = _write_zarr_shard(
+        output_dir,
+        shard_id,
+        haplotypes=haplotypes,
+        lai_tracts=lai_tracts,
+        global_ancestry=global_ancestry,
+        chromosomes=chrom_arr,
+        positions_bp=pos_bp_arr,
+        positions_cm=pos_cm_arr,
+        ref_alleles=ref_arr,
+        alt_alleles=alt_arr,
+        chrom_label=chrom_label,
+        populations=list(SUPER_POPS),
+        min_maf=float(min(mafs)),
+    )
 
     manifest = _build_cohort_manifest(output_dir, f"{shard_id}.zarr")
     manifest_path = output_dir / "manifest.json"
@@ -372,6 +413,122 @@ def download_and_prepare(
     raise RuntimeError(f"Failed to stream 1000G chr22 VCF from mirrors: {last_error}")
 
 
+def _read_zarr_array(group: zarr.Group, name: str, dtype: type[np.generic]) -> np.ndarray:
+    """Read a Zarr v3 child array into a NumPy array with the requested dtype."""
+    node = group[name]
+    if not isinstance(node, zarr.Array):
+        raise TypeError(f"Expected Zarr array at {name!r}, got {type(node).__name__}")
+    return np.asarray(node[:], dtype=dtype)
+
+
+def split_zarr_cohort(
+    source_dir: Path,
+    split_output_dir: Path,
+    *,
+    seed: int = 42,
+    val_ratio: float = 0.2,
+    train_samples: int | None = None,
+    train_shard_size: int = 500,
+) -> dict[str, object]:
+    """Deterministically split a Zarr v3 cohort into disjoint train/ and val/ cohorts."""
+    if not (0.0 < val_ratio < 1.0):
+        raise ValueError("val_ratio must be in (0.0, 1.0)")
+    if train_shard_size < 1:
+        raise ValueError("train_shard_size must be >= 1")
+
+    shard_dirs = sorted(p for p in source_dir.glob("*.zarr") if p.is_dir())
+    if not shard_dirs:
+        raise FileNotFoundError(f"No .zarr shards found in {source_dir}")
+
+    haps_list: list[np.ndarray] = []
+    lai_list: list[np.ndarray] = []
+    anc_list: list[np.ndarray] = []
+    first_group = zarr.open_group(str(shard_dirs[0]), mode="r")
+    chrom_label = str(first_group.attrs.get("chromosome", "22"))
+    raw_pops = first_group.attrs.get("populations")
+    populations = [str(p) for p in raw_pops] if isinstance(raw_pops, list) else list(SUPER_POPS)
+    raw_min_maf = first_group.attrs.get("min_maf", 0.05)
+    min_maf = float(raw_min_maf) if isinstance(raw_min_maf, (int, float)) else 0.05
+    assembly = str(first_group.attrs.get("assembly", "GRCh37"))
+    source_attr = str(first_group.attrs.get("source", "1000_genomes_phase3"))
+
+    chromosomes = _read_zarr_array(first_group, "chromosomes", np.uint8)
+    positions_bp = _read_zarr_array(first_group, "positions_bp", np.int64)
+    positions_cm = _read_zarr_array(first_group, "positions_cm", np.float32)
+    ref_alleles = _read_zarr_array(first_group, "ref_alleles", np.uint8)
+    alt_alleles = _read_zarr_array(first_group, "alt_alleles", np.uint8)
+
+    for shard_path in shard_dirs:
+        grp = zarr.open_group(str(shard_path), mode="r")
+        haps_list.append(_read_zarr_array(grp, "haplotypes", np.uint8))
+        lai_list.append(_read_zarr_array(grp, "lai_tracts", np.uint8))
+        anc_list.append(_read_zarr_array(grp, "global_ancestry", np.float32))
+
+    haplotypes = np.concatenate(haps_list, axis=0)
+    lai_tracts = np.concatenate(lai_list, axis=0)
+    global_ancestry = np.concatenate(anc_list, axis=0)
+
+    n_total = int(haplotypes.shape[0])
+    n_train = (
+        train_samples if train_samples is not None else n_total - max(1, round(n_total * val_ratio))
+    )
+    if not (1 <= n_train < n_total):
+        raise ValueError(f"Invalid n_train={n_train} for n_total={n_total}")
+
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(n_total)
+    train_idx = perm[:n_train]
+    val_idx = perm[n_train:]
+
+    def _write_split(split_name: str, indices: np.ndarray, shard_size: int) -> dict[str, object]:
+        out_dir = split_output_dir / split_name
+        shard_names: list[str] = []
+        for shard_num, start in enumerate(range(0, len(indices), shard_size)):
+            chunk_idx = indices[start : start + shard_size]
+            shard_id = f"shard_{shard_num:04d}"
+            _write_zarr_shard(
+                out_dir,
+                shard_id,
+                haplotypes=haplotypes[chunk_idx],
+                lai_tracts=lai_tracts[chunk_idx],
+                global_ancestry=global_ancestry[chunk_idx],
+                chromosomes=chromosomes,
+                positions_bp=positions_bp,
+                positions_cm=positions_cm,
+                ref_alleles=ref_alleles,
+                alt_alleles=alt_alleles,
+                chrom_label=chrom_label,
+                populations=populations,
+                min_maf=min_maf,
+                assembly=assembly,
+                source=source_attr,
+            )
+            shard_names.append(f"{shard_id}.zarr")
+        manifest = _build_cohort_manifest(out_dir, shard_names)
+        manifest_path = out_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        return {
+            "dir": str(out_dir),
+            "n_samples": len(indices),
+            "n_shards": len(shard_names),
+            "shards": shard_names,
+            "manifest_path": str(manifest_path),
+        }
+
+    train_info = _write_split("train", train_idx, train_shard_size)
+    val_info = _write_split("val", val_idx, len(val_idx))
+    return {
+        "source_dir": str(source_dir),
+        "split_output_dir": str(split_output_dir),
+        "seed": seed,
+        "n_total": n_total,
+        "train": train_info,
+        "val": val_info,
+    }
+
+
 def main() -> None:
     """CLI entry point for preparing the 1000G chr22 Zarr v3 cohort."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -393,13 +550,53 @@ def main() -> None:
         default=0.05,
         help="Minimum minor allele frequency threshold (default: 0.05)",
     )
+    parser.add_argument(
+        "--split-out",
+        type=Path,
+        default=None,
+        help="Optional output directory to split an existing cohort into train/ and val/",
+    )
+    parser.add_argument(
+        "--val-ratio",
+        type=float,
+        default=0.2,
+        help="Validation fraction when splitting (default: 0.2)",
+    )
+    parser.add_argument(
+        "--train-samples",
+        type=int,
+        default=None,
+        help="Exact number of training samples when splitting (overrides --val-ratio)",
+    )
+    parser.add_argument(
+        "--train-shard-size",
+        type=int,
+        default=500,
+        help="Samples per train shard when splitting (default: 500)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for deterministic cohort splitting (default: 42)",
+    )
     args = parser.parse_args()
 
-    summary = download_and_prepare(
-        args.output_dir,
-        target_loci=args.target_loci,
-        min_maf=args.min_maf,
-    )
+    if args.split_out is not None:
+        summary = split_zarr_cohort(
+            args.output_dir,
+            args.split_out,
+            seed=args.seed,
+            val_ratio=args.val_ratio,
+            train_samples=args.train_samples,
+            train_shard_size=args.train_shard_size,
+        )
+    else:
+        summary = download_and_prepare(
+            args.output_dir,
+            target_loci=args.target_loci,
+            min_maf=args.min_maf,
+        )
     print(json.dumps(summary, indent=2, sort_keys=True))
 
 
