@@ -21,6 +21,8 @@ from genoformer.bench.common import (
     BenchmarkRunner,
     export_json_report,
     export_latex_table,
+    load_eval_cohort_batch,
+    load_eval_pretrain_model,
 )
 from genoformer.logger import StructuredLogger
 from genoformer.model.heads import ancestry_labels_for_count
@@ -1138,6 +1140,175 @@ def _arm_d_regime_dict(regime: LAIRegimeMetrics) -> dict[str, float]:
     }
 
 
+def _fit_predict_simplex_probe(
+    train_features: np.ndarray,
+    train_props: np.ndarray,
+    eval_features: np.ndarray,
+    *,
+    ridge_alpha: float = 1e-2,
+) -> np.ndarray:
+    """Fit a deterministic L2-regularized linear probe and project onto the simplex."""
+    mean = np.mean(train_features, axis=0, keepdims=True)
+    std = np.std(train_features, axis=0, keepdims=True)
+    std = np.where(std < 1e-6, 1.0, std)
+    x_train = (train_features - mean) / std
+    x_eval = (eval_features - mean) / std
+
+    y_mean = np.mean(train_props, axis=0, keepdims=True)
+    y_train = train_props - y_mean
+    dim = x_train.shape[1]
+    weights = np.linalg.solve(
+        x_train.T @ x_train + ridge_alpha * np.eye(dim, dtype=np.float64),
+        x_train.T @ y_train,
+    )
+    raw_pred = x_eval @ weights + y_mean
+    clipped = np.clip(raw_pred, 1e-6, None)
+    return clipped / np.sum(clipped, axis=-1, keepdims=True)
+
+
+def _evaluate_global_ancestry_checkpoint(
+    context: BenchmarkContext,
+    *,
+    log: StructuredLogger,
+) -> BenchmarkArmResult:
+    """Evaluate a Phase1PretrainModel checkpoint on Zarr v3 global_ancestry labels."""
+    import torch
+
+    if context.checkpoint_path is None or context.cohort_dir is None:
+        raise ValueError("checkpoint_path and cohort_dir must both be set")
+
+    t0 = time.perf_counter()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(context.checkpoint_path, device, logger=log)
+    batch = load_eval_cohort_batch(
+        context.cohort_dir,
+        max_samples=context.n_samples,
+        max_loci=context.n_loci,
+        seed=context.seed,
+        logger=log,
+    )
+
+    total_samples, n_loci = batch.target_dosage.shape
+    if total_samples < 2:
+        raise ValueError("Need at least 2 samples in cohort_dir for train/eval linear probe split")
+
+    mini_batch_size = min(16, total_samples)
+    emb_chunks: list[np.ndarray] = []
+    with torch.inference_mode():
+        for start in range(0, total_samples, mini_batch_size):
+            end = min(total_samples, start + mini_batch_size)
+            states = torch.as_tensor(
+                batch.view_a.input_states[start:end], dtype=torch.long, device=device
+            )
+            chrom_ids = torch.as_tensor(
+                batch.chromosomes[start:end], dtype=torch.long, device=device
+            )
+            positions_bp = torch.as_tensor(
+                batch.positions_bp[start:end], dtype=torch.long, device=device
+            )
+            positions_cm = torch.as_tensor(
+                batch.positions_cm[start:end], dtype=torch.float32, device=device
+            )
+            ref_alleles = torch.as_tensor(
+                batch.ref_alleles[start:end], dtype=torch.long, device=device
+            )
+            alt_alleles = torch.as_tensor(
+                batch.alt_alleles[start:end], dtype=torch.long, device=device
+            )
+
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+            ):
+                backbone_out, _, _ = model(
+                    states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+            emb_chunks.append(backbone_out.genome_embedding.float().cpu().numpy())
+
+    embeddings = np.concatenate(emb_chunks, axis=0).astype(np.float64)
+    true_props = np.asarray(batch.global_ancestry, dtype=np.float64)
+    row_sums = np.sum(true_props, axis=-1, keepdims=True)
+    true_props = np.where(
+        row_sums > 0.0,
+        true_props / np.maximum(row_sums, 1e-12),
+        1.0 / float(true_props.shape[1]),
+    )
+
+    rng = np.random.default_rng(context.seed)
+    perm = rng.permutation(total_samples)
+    n_train = max(1, min(total_samples - 1, round(total_samples * 0.7)))
+    train_idx = perm[:n_train]
+    eval_idx = perm[n_train:]
+
+    eval_true_props = true_props[eval_idx]
+    eval_true_labels = np.argmax(eval_true_props, axis=-1)
+
+    gf_pred_props = _fit_predict_simplex_probe(
+        embeddings[train_idx], true_props[train_idx], embeddings[eval_idx]
+    )
+    dosages = batch.target_dosage.astype(np.float64)
+    dosage_pred_props = _fit_predict_simplex_probe(
+        dosages[train_idx], true_props[train_idx], dosages[eval_idx]
+    )
+
+    def _score_props(pred_props: np.ndarray) -> dict[str, float]:
+        pred_labels = np.argmax(pred_props, axis=-1)
+        super_acc = compute_classification_accuracy(eval_true_labels, pred_labels)
+        return {
+            "super_population_accuracy": round(super_acc, 6),
+            "sub_population_accuracy": round(super_acc, 6),
+            "dirichlet_l1_error": round(compute_dirichlet_l1_error(eval_true_props, pred_props), 6),
+            "simplex_l1_error": round(compute_simplex_l1_error(eval_true_props, pred_props), 6),
+            "cross_entropy": round(compute_cross_entropy(eval_true_props, pred_props), 6),
+        }
+
+    gf_dict = _score_props(gf_pred_props)
+    dosage_dict = _score_props(dosage_pred_props)
+    passed = (
+        gf_dict["super_population_accuracy"] >= _ARM_C_SUPER_ACC_TARGET
+        and gf_dict["dirichlet_l1_error"] <= _ARM_C_DIRICHLET_L1_TARGET
+    )
+    notes = [
+        f"checkpoint={context.checkpoint_path}",
+        f"cohort_dir={context.cohort_dir}",
+        f"device={device}",
+        f"dtype={'bfloat16' if use_bf16 else 'float32'}",
+        f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+    ]
+
+    result = BenchmarkArmResult(
+        arm="global-ancestry",
+        arm_id="Arm C",
+        passed=passed,
+        seed=context.seed,
+        n_samples=total_samples,
+        n_loci=n_loci,
+        duration_seconds=round(time.perf_counter() - t0, 6),
+        metrics=gf_dict,
+        baselines={"dosage_linear_probe": dosage_dict},
+        notes=notes,
+    )
+
+    if context.output_dir is not None:
+        export_json_report(result, context.output_dir / "arm_c_global_ancestry.json")
+    if context.latex_dir is not None:
+        rows = [
+            {"Model": "Genoformer", **gf_dict},
+            {"Model": "Dosage Linear Probe", **dosage_dict},
+        ]
+        export_latex_table(
+            rows,
+            caption="Challenge Arm C: Global ancestry accuracy and Dirichlet L1 proportion error.",
+            label="tab:arm_c_global_ancestry",
+            path=context.latex_dir / "arm_c_global_ancestry.tex",
+        )
+
+    log.info("Evaluated Challenge Arm C (checkpoint)", passed=passed, **gf_dict)
+    return result
+
+
 def evaluate_global_ancestry_arm(
     context: BenchmarkContext,
     *,
@@ -1145,6 +1316,8 @@ def evaluate_global_ancestry_arm(
 ) -> BenchmarkArmResult:
     """Execute Challenge Arm C under BenchmarkContext and export JSON/LaTeX artifacts."""
     log = logger or StructuredLogger("genoformer.bench.arm_c")
+    if context.checkpoint_path is not None and context.cohort_dir is not None:
+        return _evaluate_global_ancestry_checkpoint(context, log=log)
     n_eval = max(10, context.n_samples)
     n_snps = max(32, context.n_loci)
     cfg = GlobalAncestryBenchConfig(

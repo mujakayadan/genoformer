@@ -84,6 +84,8 @@ class SimulationConfig:
     shard_size: int = 250
     seed: int = 42
     demographic_model: str = "OutOfAfricaArchaicAdmixture_5R19"
+    left: int | None = None
+    right: int | None = None
 
     def __post_init__(self) -> None:
         _validate_path(self.output_dir)
@@ -96,6 +98,10 @@ class SimulationConfig:
             raise ValueError("shard_size must be >= 1")
         if self.seed < 0:
             raise ValueError("seed must be >= 0")
+        if self.left is not None and self.left < 0:
+            raise ValueError("left must be >= 0")
+        if self.right is not None and self.left is not None and self.right <= self.left:
+            raise ValueError("right must be > left")
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,10 +324,18 @@ def _simulate_coalescent_shard(
     if config.engine == "stdpopsim":
         stdpopsim = importlib.import_module("stdpopsim")
         species = stdpopsim.get_species("HomSap")
-        contig = species.get_contig(f"chr{chrom_name}")
+        contig_kwargs: dict[str, int] = {}
+        if config.left is not None:
+            contig_kwargs["left"] = config.left
+        if config.right is not None:
+            contig_kwargs["right"] = config.right
+        contig = species.get_contig(f"chr{chrom_name}", **contig_kwargs)
         model = species.get_demographic_model(config.demographic_model)
-        pop_samples = {pop.name: n_samples // len(model.populations) for pop in model.populations}
-        first_pop = model.populations[0].name
+        sampling_pops = [pop for pop in model.populations if getattr(pop, "allow_samples", True)]
+        if not sampling_pops:
+            raise RuntimeError(f"Model {config.demographic_model!r} has no sampling populations")
+        pop_samples = {pop.name: n_samples // len(sampling_pops) for pop in sampling_pops}
+        first_pop = sampling_pops[0].name
         pop_samples[first_pop] += n_samples - sum(pop_samples.values())
         sim_engine = stdpopsim.get_engine("msprime")
         ts = sim_engine.simulate(model, contig, pop_samples, seed=shard_seed)
@@ -361,8 +375,18 @@ def _simulate_coalescent_shard(
             haplotypes_flat[flat_pos] = int(geno[locus, sample_idx * 2]) & 1
             haplotypes_flat[flat_pos + 1] = int(geno[locus, sample_idx * 2 + 1]) & 1
 
-    lai_flat = [0] * (n_samples * loci * 2)
-    global_ancestry_flat = [1.0 if p == 0 else 0.0 for _ in range(n_samples) for p in range(3)]
+    sample_nodes = list(ts.samples())
+    lai_flat: list[int] = [0] * (n_samples * loci * 2)
+    global_ancestry_flat: list[float] = [0.0] * (n_samples * len(POPULATIONS))
+    for sample_idx in range(n_samples):
+        pop0 = min(int(ts.node(sample_nodes[sample_idx * 2]).population), len(POPULATIONS) - 1)
+        pop1 = min(int(ts.node(sample_nodes[sample_idx * 2 + 1]).population), len(POPULATIONS) - 1)
+        global_ancestry_flat[sample_idx * len(POPULATIONS) + pop0] += 0.5
+        global_ancestry_flat[sample_idx * len(POPULATIONS) + pop1] += 0.5
+        base = sample_idx * loci * 2
+        for locus in range(loci):
+            lai_flat[base + locus * 2] = pop0
+            lai_flat[base + locus * 2 + 1] = pop1
     chip_masks = {
         "23andme_v5": [1 if (i % 2 == 0) else 0 for i in range(loci)],
         "ancestrydna_v2": [1 if (i % 3 != 0) else 0 for i in range(loci)],
@@ -629,6 +653,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--loci", type=int, default=256, help="Number of SNP loci per sample.")
     parser.add_argument("--shard-size", type=int, default=250, help="Samples per Zarr shard.")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
+    parser.add_argument("--left", type=int, default=None, help="Optional contig left bp bound.")
+    parser.add_argument("--right", type=int, default=None, help="Optional contig right bp bound.")
     parser.add_argument("--out", type=Path, required=True, help="Output cohort directory.")
     return parser
 
@@ -647,6 +673,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             shard_size=args.shard_size,
             seed=args.seed,
             demographic_model=args.model,
+            left=args.left,
+            right=args.right,
         )
         summary = run_simulation(config)
     except Exception as exc:

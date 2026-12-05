@@ -19,6 +19,8 @@ from genoformer.bench.common import (
     BenchmarkRunner,
     export_json_report,
     export_latex_table,
+    load_eval_cohort_batch,
+    load_eval_pretrain_model,
 )
 from genoformer.ibd.index import (
     DEFAULT_GENOME_CM,
@@ -906,10 +908,96 @@ def build_arm_f_latex_rows(result: ArmFPRSResult) -> list[dict[str, object]]:
     return rows
 
 
+def _encode_cross_chip_views_from_checkpoint(
+    context: BenchmarkContext,
+) -> tuple[NDArray[np.float32], NDArray[np.float32], int]:
+    """Run Phase1PretrainModel view_a vs view_b inference on a Zarr v3 cohort."""
+    import torch
+
+    if context.checkpoint_path is None or context.cohort_dir is None:
+        raise ValueError("checkpoint_path and cohort_dir must both be set")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(context.checkpoint_path, device, logger=_LOGGER)
+    batch_a = load_eval_cohort_batch(
+        context.cohort_dir,
+        max_samples=context.n_samples,
+        max_loci=context.n_loci,
+        seed=context.seed,
+        logger=_LOGGER,
+    )
+    if batch_a.view_b is not None:
+        view_b_states = batch_a.view_b.input_states
+    else:
+        batch_b = load_eval_cohort_batch(
+            context.cohort_dir,
+            max_samples=context.n_samples,
+            max_loci=context.n_loci,
+            seed=context.seed + 1,
+            logger=_LOGGER,
+        )
+        view_b_states = batch_b.view_a.input_states
+
+    total_samples, n_loci = batch_a.target_dosage.shape
+    mini_batch_size = min(16, total_samples)
+    proj_a_chunks: list[NDArray[np.float32]] = []
+    proj_b_chunks: list[NDArray[np.float32]] = []
+
+    with torch.inference_mode():
+        for start in range(0, total_samples, mini_batch_size):
+            end = min(total_samples, start + mini_batch_size)
+            states_a = torch.as_tensor(
+                batch_a.view_a.input_states[start:end], dtype=torch.long, device=device
+            )
+            states_b = torch.as_tensor(view_b_states[start:end], dtype=torch.long, device=device)
+            chrom_ids = torch.as_tensor(
+                batch_a.chromosomes[start:end], dtype=torch.long, device=device
+            )
+            positions_bp = torch.as_tensor(
+                batch_a.positions_bp[start:end], dtype=torch.long, device=device
+            )
+            positions_cm = torch.as_tensor(
+                batch_a.positions_cm[start:end], dtype=torch.float32, device=device
+            )
+            ref_alleles = torch.as_tensor(
+                batch_a.ref_alleles[start:end], dtype=torch.long, device=device
+            )
+            alt_alleles = torch.as_tensor(
+                batch_a.alt_alleles[start:end], dtype=torch.long, device=device
+            )
+
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+            ):
+                _, _, proj_a = model(
+                    states_a, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+                _, _, proj_b = model(
+                    states_b, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+
+            proj_a_chunks.append(proj_a.float().cpu().numpy().astype(np.float32, copy=False))
+            proj_b_chunks.append(proj_b.float().cpu().numpy().astype(np.float32, copy=False))
+
+    return np.concatenate(proj_a_chunks, axis=0), np.concatenate(proj_b_chunks, axis=0), n_loci
+
+
 def evaluate_cross_chip_ibd_arm(context: BenchmarkContext) -> BenchmarkArmResult:
     """Run Challenge Arm E within the shared BenchmarkRunner contract."""
     t0 = time.perf_counter()
-    res = evaluate_cross_chip_ibd(seed=context.seed)
+    if context.checkpoint_path is not None and context.cohort_dir is not None:
+        emb_a, emb_b, n_loci = _encode_cross_chip_views_from_checkpoint(context)
+        res = evaluate_cross_chip_ibd(
+            seed=context.seed,
+            embeddings_23andme_v5=emb_a,
+            embeddings_ancestrydna_v2=emb_b,
+        )
+    else:
+        n_loci = context.n_loci
+        res = evaluate_cross_chip_ibd(seed=context.seed)
     elapsed = round(time.perf_counter() - t0, 6)
 
     if context.latex_dir is not None:
@@ -927,7 +1015,7 @@ def evaluate_cross_chip_ibd_arm(context: BenchmarkContext) -> BenchmarkArmResult
         passed=res.passed,
         seed=context.seed,
         n_samples=res.n_samples,
-        n_loci=context.n_loci,
+        n_loci=n_loci,
         duration_seconds=elapsed,
         metrics={
             "mean_cosine_similarity": res.mean_cosine_similarity,
