@@ -1166,6 +1166,42 @@ def _fit_predict_simplex_probe(
     return clipped / np.sum(clipped, axis=-1, keepdims=True)
 
 
+def _fit_predict_lai_probe(
+    train_features: np.ndarray,
+    train_lai: np.ndarray,
+    eval_features: np.ndarray,
+    *,
+    n_pops: int,
+    ridge_alpha: float = 1e-2,
+) -> np.ndarray:
+    """Fit a deterministic L2-regularized linear probe predicting diploid per-SNP LAI."""
+    n_train, n_loci, feat_dim = train_features.shape
+    n_eval = eval_features.shape[0]
+    x_train_raw = train_features.reshape(n_train * n_loci, feat_dim)
+    x_eval_raw = eval_features.reshape(n_eval * n_loci, feat_dim)
+
+    mean = np.mean(x_train_raw, axis=0, keepdims=True)
+    std = np.std(x_train_raw, axis=0, keepdims=True)
+    std = np.where(std < 1e-6, 1.0, std)
+    x_train = (x_train_raw - mean) / std
+    x_eval = (x_eval_raw - mean) / std
+
+    eye_pops = np.eye(n_pops, dtype=np.float64)
+    hap0_oh = eye_pops[train_lai[..., 0].ravel()]
+    hap1_oh = eye_pops[train_lai[..., 1].ravel()]
+    y_train_raw = np.concatenate([hap0_oh, hap1_oh], axis=1)
+    y_mean = np.mean(y_train_raw, axis=0, keepdims=True)
+    y_train = y_train_raw - y_mean
+
+    weights = np.linalg.solve(
+        x_train.T @ x_train + ridge_alpha * np.eye(feat_dim, dtype=np.float64),
+        x_train.T @ y_train,
+    )
+    raw_pred = x_eval @ weights + y_mean
+    logits = raw_pred.reshape(n_eval, n_loci, 2, n_pops)
+    return np.argmax(logits, axis=-1).astype(np.int64)
+
+
 def _evaluate_global_ancestry_checkpoint(
     context: BenchmarkContext,
     *,
@@ -1376,6 +1412,157 @@ def evaluate_global_ancestry_arm(
     return result
 
 
+def _evaluate_lai_checkpoint(
+    context: BenchmarkContext,
+    *,
+    log: StructuredLogger,
+) -> BenchmarkArmResult:
+    """Evaluate a Phase1PretrainModel checkpoint on Zarr v3 lai_tracts labels."""
+    import torch
+
+    if context.checkpoint_path is None or context.cohort_dir is None:
+        raise ValueError("checkpoint_path and cohort_dir must both be set")
+
+    t0 = time.perf_counter()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(context.checkpoint_path, device, logger=log)
+    batch = load_eval_cohort_batch(
+        context.cohort_dir,
+        max_samples=context.n_samples,
+        max_loci=context.n_loci,
+        seed=context.seed,
+        logger=log,
+    )
+
+    total_samples, n_loci = batch.target_dosage.shape
+    if total_samples < 2:
+        raise ValueError("Need at least 2 samples in cohort_dir for train/eval linear probe split")
+
+    mini_batch_size = min(16, total_samples)
+    token_chunks: list[np.ndarray] = []
+    with torch.inference_mode():
+        for start in range(0, total_samples, mini_batch_size):
+            end = min(total_samples, start + mini_batch_size)
+            states = torch.as_tensor(
+                batch.view_a.input_states[start:end], dtype=torch.long, device=device
+            )
+            chrom_ids = torch.as_tensor(
+                batch.chromosomes[start:end], dtype=torch.long, device=device
+            )
+            positions_bp = torch.as_tensor(
+                batch.positions_bp[start:end], dtype=torch.long, device=device
+            )
+            positions_cm = torch.as_tensor(
+                batch.positions_cm[start:end], dtype=torch.float32, device=device
+            )
+            ref_alleles = torch.as_tensor(
+                batch.ref_alleles[start:end], dtype=torch.long, device=device
+            )
+            alt_alleles = torch.as_tensor(
+                batch.alt_alleles[start:end], dtype=torch.long, device=device
+            )
+
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+            ):
+                backbone_out, _, _ = model(
+                    states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+            token_chunks.append(backbone_out.token_states.float().cpu().numpy())
+
+    token_states = np.concatenate(token_chunks, axis=0).astype(np.float64)
+    lai_tracts = np.asarray(batch.lai_tracts, dtype=np.int64)
+    if lai_tracts.size == 0 or int(np.min(lai_tracts)) < 0:
+        raise ValueError("lai_tracts must be non-empty and contain non-negative population indices")
+    n_pops = max(int(batch.global_ancestry.shape[1]), int(np.max(lai_tracts)) + 1)
+
+    rng = np.random.default_rng(context.seed)
+    perm = rng.permutation(total_samples)
+    n_train = max(1, min(total_samples - 1, round(total_samples * 0.7)))
+    train_idx = perm[:n_train]
+    eval_idx = perm[n_train:]
+
+    gf_pred_lai = _fit_predict_lai_probe(
+        token_states[train_idx],
+        lai_tracts[train_idx],
+        token_states[eval_idx],
+        n_pops=n_pops,
+    )
+    dosages = batch.target_dosage[..., None].astype(np.float64)
+    dosage_pred_lai = _fit_predict_lai_probe(
+        dosages[train_idx],
+        lai_tracts[train_idx],
+        dosages[eval_idx],
+        n_pops=n_pops,
+    )
+
+    def _to_hap_matrix(arr: np.ndarray) -> np.ndarray:
+        return np.transpose(arr, (0, 2, 1)).reshape(-1, n_loci)
+
+    eval_true_haps = _to_hap_matrix(lai_tracts[eval_idx])
+    tolerance_loci = LAIBenchConfig().boundary_tolerance_loci
+
+    def _score_lai(pred_lai: np.ndarray) -> dict[str, float]:
+        pred_haps = _to_hap_matrix(pred_lai)
+        prec, rec, _, _ = compute_switch_boundary_precision_recall(
+            eval_true_haps,
+            pred_haps,
+            tolerance_loci=tolerance_loci,
+        )
+        return {
+            "per_snp_accuracy": round(
+                compute_classification_accuracy(eval_true_haps, pred_haps), 6
+            ),
+            "macro_f1": round(compute_macro_f1(eval_true_haps, pred_haps, n_classes=n_pops), 6),
+            "switch_boundary_precision": round(prec, 6),
+            "switch_boundary_recall": round(rec, 6),
+        }
+
+    gf_dict = _score_lai(gf_pred_lai)
+    dosage_dict = _score_lai(dosage_pred_lai)
+    passed = gf_dict["macro_f1"] >= dosage_dict["macro_f1"]
+    notes = [
+        f"checkpoint={context.checkpoint_path}",
+        f"cohort_dir={context.cohort_dir}",
+        f"device={device}",
+        f"dtype={'bfloat16' if use_bf16 else 'float32'}",
+        f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+    ]
+
+    result = BenchmarkArmResult(
+        arm="lai",
+        arm_id="Arm D",
+        passed=passed,
+        seed=context.seed,
+        n_samples=total_samples,
+        n_loci=n_loci,
+        duration_seconds=round(time.perf_counter() - t0, 6),
+        metrics=gf_dict,
+        baselines={"dosage_linear_probe": dosage_dict},
+        notes=notes,
+    )
+
+    if context.output_dir is not None:
+        export_json_report(result, context.output_dir / "arm_d_lai.json")
+    if context.latex_dir is not None:
+        rows = [
+            {"Model": "Genoformer", **gf_dict},
+            {"Model": "Dosage Linear Probe", **dosage_dict},
+        ]
+        export_latex_table(
+            rows,
+            caption="Challenge Arm D: Local ancestry per-SNP accuracy, macro-F1, and switch-boundary precision.",
+            label="tab:arm_d_lai",
+            path=context.latex_dir / "arm_d_lai.tex",
+        )
+
+    log.info("Evaluated Challenge Arm D (checkpoint)", passed=passed, **gf_dict)
+    return result
+
+
 def evaluate_lai_arm(
     context: BenchmarkContext,
     *,
@@ -1383,6 +1570,8 @@ def evaluate_lai_arm(
 ) -> BenchmarkArmResult:
     """Execute Challenge Arm D under BenchmarkContext and export JSON/LaTeX artifacts."""
     log = logger or StructuredLogger("genoformer.bench.arm_d")
+    if context.checkpoint_path is not None and context.cohort_dir is not None:
+        return _evaluate_lai_checkpoint(context, log=log)
     n_eval_haps = max(4, context.n_samples if context.n_samples % 2 == 0 else context.n_samples + 1)
     n_snps = max(64, context.n_loci)
     cfg = LAIBenchConfig(
