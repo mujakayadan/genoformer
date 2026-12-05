@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from genoformer.bench.common import (
     BenchmarkContext,
@@ -171,7 +172,13 @@ def test_metric_helpers_and_validation() -> None:
     assert float(np.mean(low_cos)) < CROSS_CHIP_GATE_THRESHOLD
 
 
-def _write_synthetic_zarr_cohort(cohort_dir: Path, *, n_samples: int = 4, n_loci: int = 32) -> Path:
+def _write_synthetic_zarr_cohort(
+    cohort_dir: Path,
+    *,
+    n_samples: int = 4,
+    n_loci: int = 32,
+    global_ancestry: NDArray[np.float32] | None = None,
+) -> Path:
     """Write a minimal valid Zarr v3 cohort shard for Arm E checkpoint evaluation."""
     import zarr
 
@@ -185,7 +192,11 @@ def _write_synthetic_zarr_cohort(cohort_dir: Path, *, n_samples: int = 4, n_loci
     rng = np.random.default_rng(123)
     haps = rng.integers(0, 2, size=(n_samples, n_loci, 2), dtype=np.uint8)
     lais = rng.integers(0, n_pops, size=(n_samples, n_loci, 2), dtype=np.uint8)
-    ga = np.full((n_samples, n_pops), 1.0 / n_pops, dtype=np.float32)
+    ga = (
+        global_ancestry
+        if global_ancestry is not None
+        else np.full((n_samples, n_pops), 1.0 / n_pops, dtype=np.float32)
+    )
 
     root.create_array("haplotypes", data=haps, chunks=(n_samples, n_loci, 2))
     root.create_array("lai_tracts", data=lais, chunks=(n_samples, n_loci, 2))
@@ -277,3 +288,95 @@ def test_checkpoint_and_zarr_cohort_arm_e_end_to_end(
     assert payload["config"]["cohort_dir"] == str(cohort_dir)
     assert payload["result"]["arms"][0]["arm"] == "cross-chip-ibd"
     assert payload["result"]["arms"][0]["n_samples"] == 4
+
+
+def test_checkpoint_and_zarr_cohort_arm_f_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Real safetensors checkpoint + Zarr v3 cohort runs Arm F epistatic PRS probe."""
+    import json
+
+    from genoformer.cli import main
+    from genoformer.model.checkpoints import save_checkpoint
+    from genoformer.model.config import GenoformerModelConfig
+    from genoformer.train import Phase1PretrainModel
+
+    config = GenoformerModelConfig(
+        d_model=32,
+        n_heads=4,
+        n_local_layers=1,
+        n_global_layers=1,
+        window_size=16,
+        use_natten=False,
+    )
+    model = Phase1PretrainModel(config, contrastive_dim=16)
+    ckpt_dir = tmp_path / "ckpt_step_10"
+    save_checkpoint(model, ckpt_dir, step=10, epoch=1, config=config.model_dump())
+
+    n_samples = 24
+    n_loci = 32
+    ga = np.zeros((n_samples, 5), dtype=np.float32)
+    for idx in range(n_samples):
+        ga[idx, idx % 3] = 1.0
+    cohort_dir = _write_synthetic_zarr_cohort(
+        tmp_path / "val_cohort_prs",
+        n_samples=n_samples,
+        n_loci=n_loci,
+        global_ancestry=ga,
+    )
+
+    out_dir = tmp_path / "out_prs"
+    latex_dir = tmp_path / "latex_prs"
+    runner = BenchmarkRunner()
+    register_ibd_prs_arms(runner)
+    ctx = BenchmarkContext(
+        checkpoint_path=ckpt_dir,
+        cohort_dir=cohort_dir,
+        seed=42,
+        n_samples=n_samples,
+        n_loci=n_loci,
+        output_dir=out_dir,
+        latex_dir=latex_dir,
+    )
+    result_a = runner.run_arm("prs", ctx)
+    result_b = runner.run_arm("prs", ctx)
+
+    assert result_a.arm == "prs"
+    assert result_a.arm_id == "Arm F"
+    assert result_a.n_samples == 7
+    assert result_a.n_loci == n_loci
+    assert result_a.metrics == result_b.metrics
+    assert 0.0 <= result_a.metrics["overall_genoformer_auroc"] <= 1.0
+    assert 0.0 <= result_a.metrics["overall_genoformer_r2"] <= 1.0
+    assert "non_eur_auroc_delta_vs_ldpred2" in result_a.metrics
+    assert "non_eur_r2_delta_vs_ldpred2" in result_a.metrics
+    assert "LDpred2" in result_a.baselines
+    assert "linear" in result_a.baselines
+    assert any(note.startswith("probe_split=train:") for note in result_a.notes)
+    assert (out_dir / "arm_f_prs.json").is_file()
+    assert (latex_dir / "arm_f_prs.tex").is_file()
+
+    capsys.readouterr()
+    cli_out = tmp_path / "cli_out_prs"
+    exit_code = main(
+        [
+            "bench",
+            "--checkpoint",
+            str(ckpt_dir),
+            "--cohort-dir",
+            str(cohort_dir),
+            "--arm",
+            "prs",
+            "--output-dir",
+            str(cli_out),
+            "--seed",
+            "42",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["command"] == "bench"
+    assert payload["status"] == "ok"
+    assert payload["config"]["cohort_dir"] == str(cohort_dir)
+    assert payload["result"]["arms"][0]["arm"] == "prs"
+    assert payload["result"]["arms"][0]["n_samples"] == 7
