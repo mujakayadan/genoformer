@@ -14,6 +14,8 @@ from genoformer.bench.common import (
     BenchmarkRunner,
     export_json_report,
     export_latex_table,
+    load_eval_cohort_batch,
+    load_eval_pretrain_model,
     validate_output_path,
 )
 from genoformer.logger import StructuredLogger
@@ -236,6 +238,153 @@ def run_shapeit5_phasing(
     return True
 
 
+def _evaluate_imputation_checkpoint(
+    context: BenchmarkContext,
+    *,
+    log: StructuredLogger,
+) -> BenchmarkArmResult:
+    """Evaluate a trained Phase1PretrainModel checkpoint on real Zarr v3 validation shards."""
+    import torch
+
+    if context.checkpoint_path is None or context.cohort_dir is None:
+        raise ValueError("checkpoint_path and cohort_dir must both be set")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(context.checkpoint_path, device, logger=log)
+    batch = load_eval_cohort_batch(
+        context.cohort_dir,
+        max_samples=context.n_samples,
+        max_loci=context.n_loci,
+        seed=context.seed,
+        logger=log,
+    )
+
+    total_samples, n_loci = batch.target_dosage.shape
+    mini_batch_size = min(16, total_samples)
+    pred_chunks: list[np.ndarray] = []
+
+    with torch.inference_mode():
+        for start in range(0, total_samples, mini_batch_size):
+            end = min(total_samples, start + mini_batch_size)
+            states = torch.as_tensor(
+                batch.view_a.input_states[start:end], dtype=torch.long, device=device
+            )
+            chrom_ids = torch.as_tensor(
+                batch.chromosomes[start:end], dtype=torch.long, device=device
+            )
+            positions_bp = torch.as_tensor(
+                batch.positions_bp[start:end], dtype=torch.long, device=device
+            )
+            positions_cm = torch.as_tensor(
+                batch.positions_cm[start:end], dtype=torch.float32, device=device
+            )
+            ref_alleles = torch.as_tensor(
+                batch.ref_alleles[start:end], dtype=torch.long, device=device
+            )
+            alt_alleles = torch.as_tensor(
+                batch.alt_alleles[start:end], dtype=torch.long, device=device
+            )
+
+            with torch.amp.autocast(
+                device_type=device.type,
+                dtype=torch.bfloat16,
+                enabled=use_bf16,
+            ):
+                _, dosage_logits, _ = model(
+                    states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                )
+
+            probs = torch.softmax(dosage_logits.float(), dim=-1)
+            dosage_values = torch.tensor([0.0, 1.0, 2.0], device=probs.device, dtype=probs.dtype)
+            pred_dosage = torch.sum(probs * dosage_values, dim=-1)
+            pred_chunks.append(pred_dosage.cpu().numpy())
+
+    genoformer_pred = np.concatenate(pred_chunks, axis=0)
+    true_dosages = batch.target_dosage
+    eval_mask = (~batch.view_a.probe_mask) | batch.view_a.mlm_mask
+    if not np.any(eval_mask):
+        eval_mask = np.ones_like(eval_mask, dtype=bool)
+
+    ref_maf = np.mean(true_dosages, axis=0) / 2.0
+    maf_pred = np.broadcast_to(ref_maf * 2.0, true_dosages.shape).copy()
+    common_mask = eval_mask & (ref_maf[None, :] > _MAF_COMMON_MIN)
+    low_freq_mask = (
+        eval_mask & (ref_maf[None, :] > _MAF_LOW_FREQ_MIN) & (ref_maf[None, :] <= _MAF_COMMON_MIN)
+    )
+
+    def _score_masked(pred: np.ndarray) -> dict[str, float]:
+        r2_overall = compute_r2(true_dosages[eval_mask], pred[eval_mask])
+        r2_common = (
+            compute_r2(true_dosages[common_mask], pred[common_mask])
+            if np.any(common_mask)
+            else r2_overall
+        )
+        r2_low = (
+            compute_r2(true_dosages[low_freq_mask], pred[low_freq_mask])
+            if np.any(low_freq_mask)
+            else r2_common
+        )
+        concordance = compute_genotype_concordance(true_dosages[eval_mask], pred[eval_mask])
+        return {
+            "r2_common": round(r2_common, 6),
+            "r2_low_freq": round(r2_low, 6),
+            "r2_overall": round(r2_overall, 6),
+            "concordance": round(concordance, 6),
+        }
+
+    gf_metrics = _score_masked(genoformer_pred)
+    maf_metrics = _score_masked(maf_pred)
+    passed = (
+        gf_metrics["r2_common"] >= _IMPUTATION_COMMON_R2_TARGET
+        and gf_metrics["r2_low_freq"] >= _IMPUTATION_LOW_FREQ_R2_TARGET
+    )
+    notes = [
+        f"checkpoint={context.checkpoint_path}",
+        f"cohort_dir={context.cohort_dir}",
+        f"device={device}",
+        f"dtype={'bfloat16' if use_bf16 else 'float32'}",
+    ]
+    result = BenchmarkArmResult(
+        arm="imputation",
+        arm_id="Arm A",
+        passed=passed,
+        seed=context.seed,
+        n_samples=total_samples,
+        n_loci=n_loci,
+        metrics=gf_metrics,
+        baselines={"maf_mean": maf_metrics},
+        stratified_metrics={
+            "maf_gt_5pct": {
+                "genoformer_r2": gf_metrics["r2_common"],
+                "maf_mean_r2": maf_metrics["r2_common"],
+            },
+            "maf_1_to_5pct": {
+                "genoformer_r2": gf_metrics["r2_low_freq"],
+                "maf_mean_r2": maf_metrics["r2_low_freq"],
+            },
+        },
+        notes=notes,
+    )
+
+    if context.output_dir is not None:
+        export_json_report(result, context.output_dir / "arm_a_imputation.json")
+    if context.latex_dir is not None:
+        rows = [
+            {"Model": "Genoformer", **gf_metrics},
+            {"Model": "MAF Mean", **maf_metrics},
+        ]
+        export_latex_table(
+            rows,
+            caption="Challenge Arm A: MAF-stratified genotype imputation accuracy.",
+            label="tab:arm_a_imputation",
+            path=context.latex_dir / "arm_a_imputation.tex",
+        )
+
+    log.info("Evaluated Challenge Arm A (checkpoint)", passed=passed, **gf_metrics)
+    return result
+
+
 def evaluate_imputation_arm(
     context: BenchmarkContext,
     *,
@@ -243,6 +392,8 @@ def evaluate_imputation_arm(
 ) -> BenchmarkArmResult:
     """Evaluate Challenge Arm A (MAF-stratified imputation R^2 & concordance)."""
     log = logger or StructuredLogger("genoformer.bench.imputation")
+    if context.checkpoint_path is not None and context.cohort_dir is not None:
+        return _evaluate_imputation_checkpoint(context, log=log)
     n_loci = max(context.n_loci, 64)
     ref_haps, target_h0, target_h1, ref_maf = _generate_ld_cohort(
         seed=context.seed,

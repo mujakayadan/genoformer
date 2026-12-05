@@ -169,3 +169,111 @@ def test_metric_helpers_and_validation() -> None:
         cohort.embeddings_23andme_v5, cohort.embeddings_ancestrydna_v2
     )
     assert float(np.mean(low_cos)) < CROSS_CHIP_GATE_THRESHOLD
+
+
+def _write_synthetic_zarr_cohort(cohort_dir: Path, *, n_samples: int = 4, n_loci: int = 32) -> Path:
+    """Write a minimal valid Zarr v3 cohort shard for Arm E checkpoint evaluation."""
+    import zarr
+
+    cohort_dir.mkdir(parents=True, exist_ok=True)
+    shard_dir = cohort_dir / "shard_0000.zarr"
+    root = zarr.open_group(shard_dir, mode="w", zarr_format=3)
+    root.attrs["genoformer_zarr_schema"] = "1.0"
+    root.attrs["shard_id"] = "shard_0000"
+
+    n_pops = 5
+    rng = np.random.default_rng(123)
+    haps = rng.integers(0, 2, size=(n_samples, n_loci, 2), dtype=np.uint8)
+    lais = rng.integers(0, n_pops, size=(n_samples, n_loci, 2), dtype=np.uint8)
+    ga = np.full((n_samples, n_pops), 1.0 / n_pops, dtype=np.float32)
+
+    root.create_array("haplotypes", data=haps, chunks=(n_samples, n_loci, 2))
+    root.create_array("lai_tracts", data=lais, chunks=(n_samples, n_loci, 2))
+    root.create_array("global_ancestry", data=ga, chunks=(n_samples, n_pops))
+    root.create_array("chromosomes", data=np.full(n_loci, 22, dtype=np.uint8), chunks=(n_loci,))
+    root.create_array(
+        "positions_bp",
+        data=np.arange(16_000_000, 16_000_000 + n_loci * 1000, 1000, dtype=np.int64),
+        chunks=(n_loci,),
+    )
+    root.create_array(
+        "positions_cm", data=np.linspace(0.0, 2.0, n_loci, dtype=np.float32), chunks=(n_loci,)
+    )
+    root.create_array("ref_alleles", data=np.zeros(n_loci, dtype=np.uint8), chunks=(n_loci,))
+    root.create_array("alt_alleles", data=np.ones(n_loci, dtype=np.uint8), chunks=(n_loci,))
+    return cohort_dir
+
+
+def test_checkpoint_and_zarr_cohort_arm_e_end_to_end(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Real safetensors checkpoint + Zarr v3 cohort runs view_a vs view_b Arm E inference."""
+    import json
+
+    from genoformer.cli import main
+    from genoformer.model.checkpoints import save_checkpoint
+    from genoformer.model.config import GenoformerModelConfig
+    from genoformer.train import Phase1PretrainModel
+
+    config = GenoformerModelConfig(
+        d_model=32,
+        n_heads=4,
+        n_local_layers=1,
+        n_global_layers=1,
+        window_size=16,
+        use_natten=False,
+    )
+    model = Phase1PretrainModel(config, contrastive_dim=16)
+    ckpt_dir = tmp_path / "ckpt_step_10"
+    save_checkpoint(model, ckpt_dir, step=10, epoch=1, config=config.model_dump())
+
+    cohort_dir = _write_synthetic_zarr_cohort(tmp_path / "val_cohort", n_samples=4, n_loci=32)
+    out_dir = tmp_path / "out"
+
+    runner = BenchmarkRunner()
+    register_ibd_prs_arms(runner)
+    ctx = BenchmarkContext(
+        checkpoint_path=ckpt_dir,
+        cohort_dir=cohort_dir,
+        seed=42,
+        n_samples=4,
+        n_loci=32,
+        output_dir=out_dir,
+    )
+    result = runner.run_arm("cross-chip-ibd", ctx)
+
+    assert result.arm == "cross-chip-ibd"
+    assert result.arm_id == "Arm E"
+    assert result.n_samples == 4
+    assert result.n_loci == 32
+    assert -1.0 <= result.metrics["mean_cosine_similarity"] <= 1.0
+    assert -1.0 <= result.metrics["min_cosine_similarity"] <= 1.0
+    assert -1.0 <= result.metrics["p05_cosine_similarity"] <= 1.0
+    assert result.metrics["min_cosine_similarity"] <= result.metrics["p05_cosine_similarity"]
+    assert result.metrics["p05_cosine_similarity"] <= result.metrics["mean_cosine_similarity"]
+    assert (out_dir / "arm_e_cross_chip_ibd.json").is_file()
+
+    capsys.readouterr()
+    cli_out = tmp_path / "cli_out"
+    exit_code = main(
+        [
+            "bench",
+            "--checkpoint",
+            str(ckpt_dir),
+            "--cohort-dir",
+            str(cohort_dir),
+            "--arm",
+            "cross-chip-ibd",
+            "--output-dir",
+            str(cli_out),
+            "--seed",
+            "42",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["command"] == "bench"
+    assert payload["status"] == "ok"
+    assert payload["config"]["cohort_dir"] == str(cohort_dir)
+    assert payload["result"]["arms"][0]["arm"] == "cross-chip-ibd"
+    assert payload["result"]["arms"][0]["n_samples"] == 4

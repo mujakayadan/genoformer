@@ -7,11 +7,17 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from genoformer.logger import StructuredLogger
+
+if TYPE_CHECKING:
+    import torch
+
+    from genoformer.data.loader import CollatedBatch
+    from genoformer.train import Phase1PretrainModel
 
 DEFAULT_LATEX_OUTPUT_DIR = Path("paper/generated")
 
@@ -82,12 +88,95 @@ class BenchmarkContext(_StrictBenchModel):
     """Execution context passed to registered Challenge Arm evaluators."""
 
     checkpoint_path: Path | None = None
+    cohort_dir: Path | None = None
     seed: int = 42
     n_samples: int = Field(default=32, ge=2)
     n_loci: int = Field(default=256, ge=16)
     output_dir: Path | None = None
     latex_dir: Path | None = None
     use_external_baselines: bool = False
+
+
+def load_eval_pretrain_model(
+    checkpoint_path: Path,
+    device: torch.device,
+    logger: StructuredLogger | None = None,
+) -> Phase1PretrainModel:
+    """Load and verify a safetensors Phase1PretrainModel checkpoint onto device."""
+    from genoformer.model.checkpoints import WEIGHTS_FILENAME, load_checkpoint
+    from genoformer.model.config import GenoformerModelConfig
+    from genoformer.train import Phase1PretrainModel
+
+    ckpt_dir = (
+        checkpoint_path.parent
+        if checkpoint_path.is_file() and checkpoint_path.name == WEIGHTS_FILENAME
+        else checkpoint_path
+    )
+    loaded = load_checkpoint(
+        ckpt_dir,
+        device="cpu",
+        verify_sha256=True,
+        logger=logger,
+    )
+    raw_config = loaded.metadata.get("config")
+    model_config = (
+        GenoformerModelConfig.model_validate(raw_config)
+        if isinstance(raw_config, Mapping)
+        else GenoformerModelConfig()
+    )
+    proj_weight = loaded.tensors.get("contrastive_proj.3.weight")
+    contrastive_dim = int(proj_weight.shape[0]) if proj_weight is not None else 128
+
+    model = Phase1PretrainModel(
+        model_config,
+        contrastive_dim=contrastive_dim,
+        logger=logger,
+    )
+    model.load_state_dict(loaded.tensors, strict=True)
+    model.to(device)
+    model.eval()
+    return model
+
+
+def load_eval_cohort_batch(
+    cohort_dir: Path,
+    max_samples: int = 64,
+    max_loci: int = 1024,
+    *,
+    seed: int = 42,
+    logger: StructuredLogger | None = None,
+) -> CollatedBatch:
+    """Load up to max_samples windows of at most max_loci from a Zarr v3 cohort."""
+    from itertools import islice
+
+    from genoformer.data.loader import ChipMaskCollator, ZarrCohortDataset
+
+    if max_samples < 1:
+        raise ValueError("max_samples must be >= 1")
+    if max_loci < 1:
+        raise ValueError("max_loci must be >= 1")
+
+    dataset = ZarrCohortDataset(
+        cohort_dir,
+        verify_manifest=True,
+        window_size=max_loci,
+        window_stride=max_loci,
+        shuffle_shards=False,
+        seed=seed,
+        logger=logger,
+    )
+    raw_samples = list(islice(dataset.iter_worker(worker_id=0, num_workers=1), max_samples))
+    if not raw_samples:
+        raise ValueError(f"No samples found in cohort directory: {cohort_dir}")
+
+    expected_loci = len(raw_samples[0].hap0)
+    aligned_samples = [sample for sample in raw_samples if len(sample.hap0) == expected_loci]
+    collator = ChipMaskCollator(
+        mlm_mask_ratio_range=(0.50, 0.50),
+        contrastive_pairing=False,
+        seed=seed,
+    )
+    return collator(aligned_samples)
 
 
 @runtime_checkable
