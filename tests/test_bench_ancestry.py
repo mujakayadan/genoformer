@@ -195,3 +195,94 @@ def test_benchmark_runner_exports_json_and_latex(tmp_path: Path) -> None:
     assert r"\label{tab:arm_d_lai}" in tex_d_text
     assert "Gnomix" in tex_d_text
     assert "Benchmark suite finished" in log_stream.getvalue()
+
+
+def test_arm_c_checkpoint_and_zarr_cohort_end_to_end(tmp_path: Path) -> None:
+    """Verify Challenge Arm C evaluates a real checkpoint on Zarr global_ancestry labels."""
+    import zarr
+
+    from genoformer.model.checkpoints import save_checkpoint
+    from genoformer.model.config import GenoformerModelConfig
+    from genoformer.train import Phase1PretrainModel
+
+    config = GenoformerModelConfig(
+        d_model=32,
+        n_heads=4,
+        n_local_layers=1,
+        n_global_layers=1,
+        window_size=16,
+        use_natten=False,
+    )
+    model = Phase1PretrainModel(config, contrastive_dim=16)
+    ckpt_dir = tmp_path / "ckpt_step_10"
+    save_checkpoint(model, ckpt_dir, step=10, epoch=1, config=config.model_dump())
+
+    cohort_dir = tmp_path / "val_cohort"
+    cohort_dir.mkdir(parents=True, exist_ok=True)
+    shard_dir = cohort_dir / "shard_0000.zarr"
+    root = zarr.open_group(shard_dir, mode="w", zarr_format=3)
+    root.attrs["genoformer_zarr_schema"] = "1.0"
+    root.attrs["shard_id"] = "shard_0000"
+
+    n_samples = 10
+    n_loci = 32
+    n_pops = 5
+    rng = np.random.default_rng(7)
+    haps = rng.integers(0, 2, size=(n_samples, n_loci, 2), dtype=np.uint8)
+    lais = rng.integers(0, n_pops, size=(n_samples, n_loci, 2), dtype=np.uint8)
+    ga = rng.dirichlet(np.ones(n_pops), size=n_samples).astype(np.float32)
+
+    root.create_array("haplotypes", data=haps, chunks=(n_samples, n_loci, 2))
+    root.create_array("lai_tracts", data=lais, chunks=(n_samples, n_loci, 2))
+    root.create_array("global_ancestry", data=ga, chunks=(n_samples, n_pops))
+    root.create_array("chromosomes", data=np.full(n_loci, 22, dtype=np.uint8), chunks=(n_loci,))
+    root.create_array(
+        "positions_bp",
+        data=np.arange(16_000_000, 16_000_000 + n_loci * 1000, 1000, dtype=np.int64),
+        chunks=(n_loci,),
+    )
+    root.create_array(
+        "positions_cm", data=np.linspace(0.0, 2.0, n_loci, dtype=np.float32), chunks=(n_loci,)
+    )
+    root.create_array("ref_alleles", data=np.zeros(n_loci, dtype=np.uint8), chunks=(n_loci,))
+    root.create_array("alt_alleles", data=np.ones(n_loci, dtype=np.uint8), chunks=(n_loci,))
+
+    runner = BenchmarkRunner()
+    register_ancestry_arms(runner)
+    out_dir = tmp_path / "out"
+    tex_dir = tmp_path / "tex"
+    ctx = BenchmarkContext(
+        checkpoint_path=ckpt_dir,
+        cohort_dir=cohort_dir,
+        seed=42,
+        n_samples=n_samples,
+        n_loci=n_loci,
+        output_dir=out_dir,
+        latex_dir=tex_dir,
+    )
+    result_a = runner.run_arm("global-ancestry", ctx)
+    result_b = runner.run_arm(
+        "global-ancestry",
+        ctx.model_copy(update={"output_dir": None, "latex_dir": None}),
+    )
+
+    assert result_a.arm == "global-ancestry"
+    assert result_a.arm_id == "Arm C"
+    assert result_a.n_samples == n_samples
+    assert result_a.n_loci == n_loci
+    assert set(result_a.metrics.keys()) == {
+        "super_population_accuracy",
+        "sub_population_accuracy",
+        "dirichlet_l1_error",
+        "simplex_l1_error",
+        "cross_entropy",
+    }
+    assert result_a.metrics == result_b.metrics
+    assert 0.0 <= result_a.metrics["super_population_accuracy"] <= 1.0
+    assert result_a.metrics["dirichlet_l1_error"] >= 0.0
+    assert result_a.metrics["simplex_l1_error"] >= 0.0
+    assert result_a.metrics["cross_entropy"] >= 0.0
+    assert "dosage_linear_probe" in result_a.baselines
+    assert any("probe_split=train:7/eval:3" in note for note in result_a.notes)
+    assert (out_dir / "arm_c_global_ancestry.json").is_file()
+    assert (tex_dir / "arm_c_global_ancestry.tex").is_file()

@@ -11,6 +11,8 @@ from genoformer.bench.common import (
     escape_latex,
     export_json_report,
     export_latex_table,
+    load_eval_cohort_batch,
+    load_eval_pretrain_model,
     validate_output_path,
 )
 from genoformer.bench.imputation_phasing import (
@@ -44,6 +46,8 @@ __all__ = [
     "evaluate_phasing_arm",
     "export_json_report",
     "export_latex_table",
+    "load_eval_cohort_batch",
+    "load_eval_pretrain_model",
     "register_imputation_phasing_arms",
     "run_beagle_imputation",
     "run_shapeit5_phasing",

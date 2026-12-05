@@ -355,6 +355,7 @@ def _execute_bench(config: BenchConfig, logger: StructuredLogger) -> dict[str, o
 
     context = BenchmarkContext(
         checkpoint_path=config.checkpoint_path,
+        cohort_dir=config.cohort_dir,
         seed=config.seed,
         output_dir=config.output_dir,
     )
@@ -577,6 +578,10 @@ def bench_cmd(
         Path, typer.Option("--checkpoint", help="Model safetensors checkpoint.")
     ],
     arm: Annotated[ChallengeArm, typer.Option("--arm", help="Challenge arm to run.")] = "all",
+    cohort_dir: Annotated[
+        Path | None,
+        typer.Option("--cohort-dir", help="Optional Zarr v3 validation cohort directory."),
+    ] = None,
     output_dir: Annotated[
         Path | None,
         typer.Option("--output-dir", help="Optional benchmark report output directory."),
@@ -594,6 +599,7 @@ def bench_cmd(
         _execute_bench,
         arm=arm,
         checkpoint_path=checkpoint_path,
+        cohort_dir=cohort_dir,
         output_dir=output_dir,
         seed=seed,
         dry_run=dry_run,

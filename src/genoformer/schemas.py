@@ -112,6 +112,7 @@ class BenchConfig(_StrictModel):
 
     arm: ChallengeArm = "all"
     checkpoint_path: Path
+    cohort_dir: Path | None = None
     output_dir: Path | None = None
     seed: int = Field(default=42, ge=0)
     dry_run: bool = False
@@ -121,9 +122,9 @@ class BenchConfig(_StrictModel):
     def _check_checkpoint_path(cls, value: Path) -> Path:
         return _validate_nonempty_path(value)
 
-    @field_validator("output_dir")
+    @field_validator("cohort_dir", "output_dir")
     @classmethod
-    def _check_output_dir(cls, value: Path | None) -> Path | None:
+    def _check_optional_paths(cls, value: Path | None) -> Path | None:
         return None if value is None else _validate_nonempty_path(value)
 
 
