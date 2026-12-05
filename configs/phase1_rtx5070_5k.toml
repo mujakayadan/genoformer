@@ -48,6 +48,8 @@ activation_checkpointing = true
 mlm_weight = 1.0
 contrastive_weight = 0.25
 contrastive_temperature = 0.07
+mlm_class_balance = true
+phase_weight = 0.5
 
 [checkpoint]
 save_every_steps = 250
