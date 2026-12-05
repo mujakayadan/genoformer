@@ -192,6 +192,8 @@ def test_sim_cli_rejects_invalid_arguments(
         ["--samples", "1", "--out", str(tmp_path / "a")],
         ["--loci", "2", "--out", str(tmp_path / "b")],
         ["--chrom", "CHR99", "--out", str(tmp_path / "c")],
+        ["--min-maf", "-0.1", "--out", str(tmp_path / "d")],
+        ["--min-maf", "0.6", "--out", str(tmp_path / "e")],
         ["--out", "   "],
     ]
     for argv in bad_cases:
@@ -217,3 +219,121 @@ def test_src_genoformer_has_zero_gpl_simulator_imports() -> None:
                 assert node.module.split(".")[0] not in forbidden, (
                     f"Forbidden GPL import {node.module} in {py_file}"
                 )
+
+
+def test_min_maf_filters_biallelic_sites_in_coalescent_simulation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sim_gen, _ = _sim_modules()
+
+    # 10 diploid samples => 20 haplotypes.
+    # Site 0: monomorphic 0 (MAF=0.0) -> excluded
+    # Site 1: rare 1/20 (MAF=0.05) -> excluded
+    # Site 2: multiallelic (contains 2) -> excluded
+    # Site 3: common 5/20 (MAF=0.25) -> kept
+    # Site 4: common major-alt 16/20 (MAF=0.20) -> kept
+    # Site 5: rare major-alt 19/20 (MAF=0.05) -> excluded
+    geno = np.zeros((6, 20), dtype=np.int8)
+    geno[1, 0] = 1
+    geno[2, 0] = 1
+    geno[2, 1] = 2
+    geno[3, :5] = 1
+    geno[4, :16] = 1
+    geno[5, :19] = 1
+
+    class _FakeSite:
+        def __init__(self, position: int) -> None:
+            self.position = position
+
+    class _FakeNode:
+        def __init__(self, population: int) -> None:
+            self.population = population
+
+    class _FakeTS:
+        def genotype_matrix(self) -> np.ndarray:
+            return geno
+
+        def sites(self) -> list[_FakeSite]:
+            return [_FakeSite((i + 1) * 100) for i in range(6)]
+
+        def samples(self) -> list[int]:
+            return list(range(20))
+
+        def node(self, node_id: int) -> _FakeNode:
+            return _FakeNode(node_id % 3)
+
+        def ibd_segments(self, **_kwargs: object) -> dict[tuple[int, int], list[object]]:
+            return {}
+
+    class _FakeDemography:
+        @staticmethod
+        def isolated_model(_sizes: list[int]) -> object:
+            return object()
+
+    class _FakeMsprime:
+        __version__ = "1.4.5-fake"
+        Demography = _FakeDemography
+
+        @staticmethod
+        def sim_ancestry(**_kwargs: object) -> _FakeTS:
+            return _FakeTS()
+
+        @staticmethod
+        def sim_mutations(ts: _FakeTS, **_kwargs: object) -> _FakeTS:
+            return ts
+
+    real_import = importlib.import_module
+
+    def _fake_import(name: str, package: str | None = None) -> object:
+        if name == "msprime":
+            return _FakeMsprime
+        return real_import(name, package)
+
+    monkeypatch.setattr(importlib, "import_module", _fake_import)
+
+    out_dir = tmp_path / "maf_filtered"
+    exit_code = sim_gen.main(
+        [
+            "--engine",
+            "msprime",
+            "--chrom",
+            "22",
+            "--samples",
+            "10",
+            "--loci",
+            "8",
+            "--shard-size",
+            "10",
+            "--min-maf",
+            "0.2",
+            "--out",
+            str(out_dir),
+        ]
+    )
+    assert exit_code == 0
+
+    shard0 = zarr.open_group(out_dir / "shard_0000.zarr", mode="r")
+    assert shard0.attrs["n_loci"] == 2
+    pos_bp = np.asarray(open_zarr_array(shard0, "positions_bp")[:])
+    assert pos_bp.tolist() == [400, 500]
+
+    hap = np.asarray(open_zarr_array(shard0, "haplotypes")[:])
+    assert hap.shape == (10, 2, 2)
+    flat_haps = hap.reshape(20, 2)
+    alt_freqs = flat_haps.mean(axis=0)
+    mafs = np.minimum(alt_freqs, 1.0 - alt_freqs)
+    assert np.all(mafs >= 0.2)
+
+    # Strict threshold with 0 passing sites fails cleanly
+    with pytest.raises(RuntimeError, match=r"MAF >= 0\.5"):
+        sim_gen.run_simulation(
+            sim_gen.SimulationConfig(
+                output_dir=tmp_path / "maf_empty",
+                engine="msprime",
+                samples=10,
+                loci=8,
+                shard_size=10,
+                min_maf=0.5,
+            )
+        )
