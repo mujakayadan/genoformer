@@ -86,6 +86,7 @@ class SimulationConfig:
     demographic_model: str = "OutOfAfricaArchaicAdmixture_5R19"
     left: int | None = None
     right: int | None = None
+    min_maf: float = 0.0
 
     def __post_init__(self) -> None:
         _validate_path(self.output_dir)
@@ -102,6 +103,8 @@ class SimulationConfig:
             raise ValueError("left must be >= 0")
         if self.right is not None and self.left is not None and self.right <= self.left:
             raise ValueError("right must be > left")
+        if not 0.0 <= self.min_maf <= 0.5:
+            raise ValueError("min_maf must be in [0.0, 0.5]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,22 +361,40 @@ def _simulate_coalescent_shard(
         }
 
     geno = ts.genotype_matrix()
-    loci = min(int(geno.shape[0]), config.loci) if geno.shape[0] > 0 else config.loci
     if geno.shape[0] == 0:
         raise RuntimeError("Coalescent simulation produced 0 segregating sites")
 
-    positions_bp = [int(site.position) for site in list(ts.sites())[:loci]]
+    all_sites = list(ts.sites())
+    if config.min_maf > 0.0:
+        is_biallelic = (geno.min(axis=1) >= 0) & (geno.max(axis=1) <= 1)
+        n_haps = int(geno.shape[1])
+        minor_count = geno.sum(axis=1)
+        over_half = minor_count * 2 > n_haps
+        minor_count[over_half] = n_haps - minor_count[over_half]
+        maf = minor_count / n_haps
+        keep_mask = is_biallelic & (maf >= config.min_maf)
+        kept_indices = [idx for idx, keep in enumerate(keep_mask.tolist()) if keep]
+        if not kept_indices:
+            raise RuntimeError(
+                f"Coalescent simulation produced 0 biallelic sites with MAF >= {config.min_maf}"
+            )
+        selected_indices = kept_indices[: config.loci]
+    else:
+        selected_indices = list(range(min(int(geno.shape[0]), config.loci)))
+
+    loci = len(selected_indices)
+    positions_bp = [int(all_sites[idx].position) for idx in selected_indices]
     positions_cm = [round((bp - positions_bp[0]) / 1_000_000.0, 6) for bp in positions_bp]
     chromosomes = [chrom_num] * loci
     ref_alleles = [ord("A")] * loci
     alt_alleles = [ord("G")] * loci
 
     haplotypes_flat: list[int] = [0] * (n_samples * loci * 2)
-    for locus in range(loci):
+    for out_locus, site_idx in enumerate(selected_indices):
         for sample_idx in range(n_samples):
-            flat_pos = (sample_idx * loci + locus) * 2
-            haplotypes_flat[flat_pos] = int(geno[locus, sample_idx * 2]) & 1
-            haplotypes_flat[flat_pos + 1] = int(geno[locus, sample_idx * 2 + 1]) & 1
+            flat_pos = (sample_idx * loci + out_locus) * 2
+            haplotypes_flat[flat_pos] = int(geno[site_idx, sample_idx * 2]) & 1
+            haplotypes_flat[flat_pos + 1] = int(geno[site_idx, sample_idx * 2 + 1]) & 1
 
     sample_nodes = list(ts.samples())
     lai_flat: list[int] = [0] * (n_samples * loci * 2)
@@ -655,6 +676,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
     parser.add_argument("--left", type=int, default=None, help="Optional contig left bp bound.")
     parser.add_argument("--right", type=int, default=None, help="Optional contig right bp bound.")
+    parser.add_argument(
+        "--min-maf",
+        type=float,
+        default=0.0,
+        help="Minimum minor allele frequency filter for simulated biallelic sites (in [0.0, 0.5]).",
+    )
     parser.add_argument("--out", type=Path, required=True, help="Output cohort directory.")
     return parser
 
@@ -675,6 +702,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             demographic_model=args.model,
             left=args.left,
             right=args.right,
+            min_maf=args.min_maf,
         )
         summary = run_simulation(config)
     except Exception as exc:
