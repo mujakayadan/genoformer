@@ -695,6 +695,8 @@ class PRSHead(nn.Module):
         head_hidden = max(1, resolved_hidden // 2)
 
         self.genotype_norm = nn.LayerNorm(config.d_model, eps=config.layer_norm_eps)
+        self.block_attn_score = nn.Linear(config.d_model, 1)
+        self.block_proj = nn.Linear(config.d_model, config.d_model)
         self.genotype_trunk = nn.Sequential(
             nn.Linear(config.d_model, resolved_hidden),
             nn.GELU(),
@@ -724,10 +726,34 @@ class PRSHead(nn.Module):
         self,
         genome_embedding: Tensor,
         covariates: Tensor | None = None,
+        *,
+        block_states: Tensor | None = None,
+        block_mask: Tensor | None = None,
     ) -> PRSOutput:
-        """Predict phenotype/PRS scores, conditioning on covariates when supplied."""
+        """Predict phenotype/PRS scores, conditioning on block states and covariates when supplied."""
         batch_size = _validate_genome_embedding(genome_embedding, self.d_model)
-        geno_repr = genome_embedding + self.genotype_trunk(self.genotype_norm(genome_embedding))
+        geno_input = genome_embedding
+        if block_states is not None:
+            if (
+                block_states.ndim != 3
+                or block_states.shape[0] != batch_size
+                or block_states.shape[2] != self.d_model
+            ):
+                raise ValueError(
+                    "block_states must have shape "
+                    f"({batch_size}, N_blocks, {self.d_model}), got {tuple(block_states.shape)}"
+                )
+            scores = self.block_attn_score(block_states).squeeze(-1)
+            if block_mask is not None:
+                if block_mask.shape != block_states.shape[:2]:
+                    raise ValueError(
+                        f"block_mask must match {tuple(block_states.shape[:2])}, got {tuple(block_mask.shape)}"
+                    )
+                scores = scores.masked_fill(~block_mask.to(torch.bool), -1e9)
+            weights = nnf.softmax(scores, dim=-1).unsqueeze(-1)
+            pooled_blocks = (weights * block_states).sum(dim=1)
+            geno_input = geno_input + self.block_proj(self.genotype_norm(pooled_blocks))
+        geno_repr = geno_input + self.genotype_trunk(self.genotype_norm(geno_input))
         genotype_only_pred = self.prediction_head(geno_repr)
 
         if covariates is None:
@@ -895,7 +921,7 @@ class MultiTaskHeads(nn.Module):
                 chrom_ids=chrom_ids,
                 use_smoother=use_lai_smoother,
             ),
-            prs=self.prs(genome_embedding, covariates=covariates),
+            prs=self.prs(genome_embedding, covariates=covariates, block_states=block_states),
         )
 
     def compute_loss(
