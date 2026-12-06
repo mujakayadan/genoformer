@@ -1,0 +1,69 @@
+# Phase 1 single-GPU (RTX 5070, 12 GB) loss-rebalanced HGDP+1kG chr22 continuation.
+# Resumes from step_00003000 of phase1_rtx5070_hgdp_scaled with higher contrastive_weight
+# to restore Arm E cross-chip invariance while retaining Arm B/C/D phasing and ancestry gains.
+# Launch: uv run genoformer train --config configs/phase1_rtx5070_hgdp_balanced.toml
+
+[run]
+name = "phase1-rtx5070-hgdp-balanced"
+experiment_name = "genoformer-phase1-rtx5070-hgdp-balanced"
+seed = 42
+output_dir = "runs/phase1_rtx5070_hgdp_balanced"
+
+[data]
+cohort_paths = ["data/real_hgdp_1kg_chr22_scaled/train"]
+verify_manifest = false
+batch_size = 8
+num_workers = 0
+window_size = 4096
+window_stride = 4096
+shuffle_shards = true
+mlm_mask_ratio_min = 0.15
+mlm_mask_ratio_max = 0.35
+chips = ["23andme_v5", "ancestrydna_v2", "ftdna"]
+contrastive_pairing = true
+phased_inputs = false
+
+[model]
+d_model = 256
+n_heads = 8
+n_local_layers = 6
+n_global_layers = 2
+window_size = 512
+dropout = 0.1
+attention_dropout = 0.1
+n_ancestry_pops = 7
+use_natten = true
+
+[training]
+max_steps = 4300
+warmup_steps = 0
+learning_rate = 3e-4
+min_learning_rate = 1e-5
+weight_decay = 0.01
+grad_clip_norm = 1.0
+precision = "bf16"
+grad_accum_steps = 1
+ddp_find_unused_parameters = false
+activation_checkpointing = true
+
+[loss]
+mlm_weight = 1.0
+contrastive_weight = 1.0
+contrastive_temperature = 0.07
+mlm_class_balance = false
+phase_weight = 0.25
+embedding_cosine_weight = 2.0
+
+[checkpoint]
+save_every_steps = 300
+keep_last = 3
+resume_from = "runs/phase1_rtx5070_hgdp_balanced/checkpoints/step_00004000"
+nan_lr_decay_factor = 0.5
+nan_consecutive_limit = 2
+max_nan_rollbacks = 3
+
+[telemetry]
+log_every_steps = 20
+gpu_util_min_percent = 60.0
+gpu_util_window_s = 900.0
+cross_chip_min_cosine = 0.95

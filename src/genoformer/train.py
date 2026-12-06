@@ -147,6 +147,7 @@ class LossSectionConfig(_StrictConfig):
     contrastive_temperature: float = Field(default=0.07, gt=0.0)
     mlm_class_balance: bool = False
     phase_weight: float = Field(default=0.0, ge=0.0)
+    embedding_cosine_weight: float = Field(default=0.0, ge=0.0)
 
 
 class CheckpointSectionConfig(_StrictConfig):
@@ -729,6 +730,7 @@ def _compute_batch_losses(
             phase_loss = base_model.phase_head(out_a.token_states).float().sum() * 0.0
 
         contrastive_loss = torch.zeros((), dtype=torch.float32, device=device)
+        embedding_align_loss = torch.zeros((), dtype=torch.float32, device=device)
         cross_chip_cos: float | None = None
         if batch.view_b is not None:
             states_b = torch.as_tensor(batch.view_b.input_states, dtype=torch.long, device=device)
@@ -756,18 +758,20 @@ def _compute_batch_losses(
                 proj_b,
                 temperature=config.loss.contrastive_temperature,
             )
-            with torch.no_grad():
-                cos_vals = nnf.cosine_similarity(
-                    out_a.genome_embedding.float(),
-                    out_b.genome_embedding.float(),
-                    dim=-1,
-                )
-                cross_chip_cos = float(cos_vals.mean().item())
+            cos_vals = nnf.cosine_similarity(
+                out_a.genome_embedding.float(),
+                out_b.genome_embedding.float(),
+                dim=-1,
+            )
+            if config.loss.embedding_cosine_weight > 0.0:
+                embedding_align_loss = (1.0 - cos_vals).mean()
+            cross_chip_cos = float(cos_vals.detach().mean().item())
 
         total_loss = (
             config.loss.mlm_weight * mlm_loss
             + config.loss.contrastive_weight * contrastive_loss
             + config.loss.phase_weight * phase_loss
+            + config.loss.embedding_cosine_weight * embedding_align_loss
         )
 
     return total_loss, mlm_loss.detach(), contrastive_loss.detach(), cross_chip_cos
