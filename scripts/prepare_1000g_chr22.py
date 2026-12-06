@@ -13,7 +13,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
 import numpy as np
 import zarr
@@ -37,6 +37,35 @@ DEFAULT_CHR22_VCF_URLS: Final[tuple[str, ...]] = (
     "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/ALL.chr22.phase3_shapeit2_mvncall_integrated_v5b.20130502.genotypes.vcf.gz",
     "https://ftp-trace.ncbi.nih.gov/1000genomes/ftp/release/20130502/ALL.chr22.phase3_shapeit2_mvncall_integrated_v5a.20130502.genotypes.vcf.gz",
 )
+NYGC_30X_PANEL_URLS: Final[tuple[str, ...]] = (
+    "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/20130606_g1k_3202_samples_ped_population.txt",
+)
+NYGC_30X_CHR22_VCF_URLS: Final[tuple[str, ...]] = (
+    "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz",
+)
+
+
+class _SourcePreset(NamedTuple):
+    panel_urls: tuple[str, ...]
+    vcf_urls: tuple[str, ...]
+    assembly: str
+    source: str
+
+
+SOURCE_PRESETS: Final[dict[str, _SourcePreset]] = {
+    "phase3": _SourcePreset(
+        panel_urls=DEFAULT_PANEL_URLS,
+        vcf_urls=DEFAULT_CHR22_VCF_URLS,
+        assembly="GRCh37",
+        source="1000_genomes_phase3",
+    ),
+    "nygc30x-grch38": _SourcePreset(
+        panel_urls=NYGC_30X_PANEL_URLS,
+        vcf_urls=NYGC_30X_CHR22_VCF_URLS,
+        assembly="GRCh38",
+        source="1000_genomes_nygc_30x",
+    ),
+}
 
 
 def _validate_https_url(url: str) -> str:
@@ -54,19 +83,20 @@ def _open_https_stream(url: str, *, timeout_s: float = 60.0) -> io.BufferedIOBas
 
 
 def parse_sample_panel(lines: Iterable[str]) -> dict[str, str]:
-    """Parse 1000 Genomes sample panel lines into `{sample_id: super_pop}`."""
+    """Parse 1000 Genomes phase3 `.panel` or 3202-sample ped/population lines."""
     sample_to_pop: dict[str, str] = {}
     for raw_line in lines:
         line = raw_line.strip()
         if not line:
             continue
         parts = line.split()
-        if parts[0] == "sample":
+        if parts[0] in ("sample", "FamilyID"):
             continue
-        if len(parts) < 3:
-            continue
-        sample_id, _pop, super_pop = parts[0], parts[1], parts[2]
-        if super_pop in SUPER_POP_TO_IDX:
+        if len(parts) >= 7 and parts[6] in SUPER_POP_TO_IDX:
+            sample_id, super_pop = parts[1], parts[6]
+            sample_to_pop[sample_id] = super_pop
+        elif len(parts) >= 3 and parts[2] in SUPER_POP_TO_IDX:
+            sample_id, super_pop = parts[0], parts[2]
             sample_to_pop[sample_id] = super_pop
     if not sample_to_pop:
         raise ValueError("No valid samples with recognized super-population found in panel")
@@ -209,6 +239,8 @@ def convert_vcf_stream_to_zarr(
     min_maf: float = 0.05,
     chrom_id: int = 22,
     shard_id: str = "shard_0000",
+    assembly: str = "GRCh37",
+    source: str = "1000_genomes_phase3",
 ) -> dict[str, object]:
     """Stream phased VCF lines into a Zarr v3 cohort shard + SHA-256 manifest.json."""
     if target_loci < 1:
@@ -305,6 +337,8 @@ def convert_vcf_stream_to_zarr(
         chrom_label=chrom_label,
         populations=list(SUPER_POPS),
         min_maf=float(min(mafs)),
+        assembly=assembly,
+        source=source,
     )
 
     manifest = _build_cohort_manifest(output_dir, f"{shard_id}.zarr")
@@ -340,6 +374,8 @@ def prepare_from_local_files(
     min_maf: float = 0.05,
     chrom_id: int = 22,
     shard_id: str = "shard_0000",
+    assembly: str = "GRCh37",
+    source: str = "1000_genomes_phase3",
 ) -> dict[str, object]:
     """Convert a local `.vcf` or `.vcf.gz` file and sample panel into a Zarr v3 cohort."""
     with panel_path.open("r", encoding="utf-8") as panel_handle:
@@ -355,6 +391,8 @@ def prepare_from_local_files(
                 min_maf=min_maf,
                 chrom_id=chrom_id,
                 shard_id=shard_id,
+                assembly=assembly,
+                source=source,
             )
     with vcf_path.open("r", encoding="utf-8") as vcf_handle:
         return convert_vcf_stream_to_zarr(
@@ -365,6 +403,8 @@ def prepare_from_local_files(
             min_maf=min_maf,
             chrom_id=chrom_id,
             shard_id=shard_id,
+            assembly=assembly,
+            source=source,
         )
 
 
@@ -386,13 +426,22 @@ def download_and_prepare(
     *,
     target_loci: int = 1024,
     min_maf: float = 0.05,
-    panel_urls: tuple[str, ...] = DEFAULT_PANEL_URLS,
-    vcf_urls: tuple[str, ...] = DEFAULT_CHR22_VCF_URLS,
+    source: str = "phase3",
+    panel_urls: tuple[str, ...] | None = None,
+    vcf_urls: tuple[str, ...] | None = None,
 ) -> dict[str, object]:
     """Stream 1000G chr22 VCF + panel over HTTPS and write a verified Zarr v3 cohort."""
-    sample_to_pop = _fetch_panel_from_mirrors(panel_urls)
+    if source not in SOURCE_PRESETS:
+        raise ValueError(f"Unsupported source {source!r}; expected one of {sorted(SOURCE_PRESETS)}")
+    preset = SOURCE_PRESETS[source]
+    resolved_panel_urls = panel_urls if panel_urls is not None else preset.panel_urls
+    resolved_vcf_urls = vcf_urls if vcf_urls is not None else preset.vcf_urls
+    assembly = preset.assembly
+    source_attr = preset.source
+
+    sample_to_pop = _fetch_panel_from_mirrors(resolved_panel_urls)
     last_error: Exception | None = None
-    for url in vcf_urls:
+    for url in resolved_vcf_urls:
         try:
             with (
                 _open_https_stream(url, timeout_s=60.0) as resp,
@@ -407,6 +456,8 @@ def download_and_prepare(
                     min_maf=min_maf,
                     chrom_id=22,
                     shard_id="shard_0000",
+                    assembly=assembly,
+                    source=source_attr,
                 )
         except (urllib.error.URLError, TimeoutError, EOFError, OSError, ValueError) as exc:
             last_error = exc
@@ -533,6 +584,12 @@ def main() -> None:
     """CLI entry point for preparing the 1000G chr22 Zarr v3 cohort."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
+        "--source",
+        choices=("phase3", "nygc30x-grch38"),
+        default="phase3",
+        help="1000G data source preset (default: phase3)",
+    )
+    parser.add_argument(
         "--output-dir",
         type=Path,
         default=Path("data/real_1000g_chr22"),
@@ -596,6 +653,7 @@ def main() -> None:
             args.output_dir,
             target_loci=args.target_loci,
             min_maf=args.min_maf,
+            source=args.source,
         )
     print(json.dumps(summary, indent=2, sort_keys=True))
 

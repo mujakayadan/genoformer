@@ -187,3 +187,54 @@ def test_split_zarr_cohort_is_disjoint_and_verified(tmp_path: Path) -> None:
     val_ds = ZarrCohortDataset(val_dir, verify_manifest=True)
     assert len(list(train_ds)) == 7
     assert len(list(val_ds)) == 3
+
+
+def test_prepare_nygc_ped_format_and_grch38_metadata(tmp_path: Path) -> None:
+    import zarr
+
+    mod = _load_prepare_module()
+    ped_path = tmp_path / "nygc_3202_ped.txt"
+    ped_lines = [
+        "FamilyID SampleID FatherID MotherID Sex Population Superpopulation",
+        "HG00096 HG00096 0 0 1 GBR EUR",
+        "HG00097 HG00097 0 0 2 GBR EUR",
+        "NA18486 NA18486 0 0 1 YRI AFR",
+        "NA18488 NA18488 0 0 2 YRI AFR",
+        "NA18525 NA18525 0 0 2 CHB EAS",
+        "HG03006 HG03006 0 0 1 BEB SAS",
+        "HG01112 HG01112 0 0 2 CLM AMR",
+        "NA19625 NA19625 0 0 2 ASW AFR",
+        "NA12878 NA12878 0 0 2 CEU EUR",
+        "HG00403 HG00403 0 0 1 CHS EAS",
+    ]
+    ped_path.write_text("\n".join(ped_lines) + "\n", encoding="utf-8")
+
+    vcf_path = tmp_path / "nygc_chr22.vcf.gz"
+    _write_synthetic_vcf_gz(vcf_path)
+
+    cohort_dir = tmp_path / "nygc_cohort"
+    summary = mod.prepare_from_local_files(
+        vcf_path,
+        ped_path,
+        cohort_dir,
+        target_loci=3,
+        min_maf=0.05,
+        assembly="GRCh38",
+        source="1000_genomes_nygc_30x",
+    )
+
+    assert summary["n_samples"] == 10
+    assert summary["n_loci"] == 3
+    assert summary["super_pop_counts"] == {"AFR": 3, "AMR": 1, "EAS": 2, "EUR": 3, "SAS": 1}
+    assert verify_cohort_manifest(cohort_dir) is True
+
+    group = zarr.open_group(str(cohort_dir / "shard_0000.zarr"), mode="r")
+    assert group.attrs["assembly"] == "GRCh38"
+    assert group.attrs["source"] == "1000_genomes_nygc_30x"
+
+    split_dir = tmp_path / "nygc_split"
+    mod.split_zarr_cohort(cohort_dir, split_dir, seed=42, train_samples=6, train_shard_size=4)
+    train_shard = zarr.open_group(str(split_dir / "train" / "shard_0000.zarr"), mode="r")
+    assert train_shard.attrs["assembly"] == "GRCh38"
+    assert train_shard.attrs["source"] == "1000_genomes_nygc_30x"
+    assert "nygc30x-grch38" in mod.SOURCE_PRESETS
