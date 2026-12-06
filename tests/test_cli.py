@@ -476,6 +476,43 @@ def test_bench_accepts_and_passes_n_samples(tmp_path: Path, capsys: CaptureFixtu
     capsys.readouterr()
 
 
+def test_bench_accepts_and_passes_n_loci(tmp_path: Path, capsys: CaptureFixture[str]) -> None:
+    ckpt_dir, _ = _build_test_checkpoint(tmp_path)
+    exit_code = main(
+        [
+            "bench",
+            "--checkpoint",
+            str(ckpt_dir),
+            "--arm",
+            "cross-chip-ibd",
+            "--n-samples",
+            "8",
+            "--n-loci",
+            "64",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload["command"] == "bench"
+    assert payload["status"] == "ok"
+    assert payload["config"]["n_loci"] == 64
+    assert payload["result"]["arms"][0]["n_loci"] == 64
+
+    invalid_exit = main(
+        [
+            "bench",
+            "--checkpoint",
+            str(ckpt_dir),
+            "--arm",
+            "cross-chip-ibd",
+            "--n-loci",
+            "8",
+        ]
+    )
+    assert invalid_exit != 0
+    capsys.readouterr()
+
+
 def test_python_module_entrypoint_runs_help() -> None:
     proc = subprocess.run(
         [sys.executable, "-m", "genoformer", "--help"],
