@@ -358,6 +358,7 @@ def _execute_bench(config: BenchConfig, logger: StructuredLogger) -> dict[str, o
         cohort_dir=config.cohort_dir,
         seed=config.seed,
         n_samples=config.n_samples,
+        n_loci=config.n_loci,
         output_dir=config.output_dir,
     )
     report = runner.run_suite(arm=config.arm, context=context)
@@ -591,6 +592,9 @@ def bench_cmd(
     n_samples: Annotated[
         int, typer.Option("--n-samples", help="Number of samples per benchmark evaluation.")
     ] = 256,
+    n_loci: Annotated[
+        int, typer.Option("--n-loci", help="Number of SNP loci per benchmark evaluation.")
+    ] = 256,
     dry_run: Annotated[
         bool, typer.Option("--dry-run", help="Validate arguments without running benchmarks.")
     ] = False,
@@ -607,6 +611,7 @@ def bench_cmd(
         output_dir=output_dir,
         seed=seed,
         n_samples=n_samples,
+        n_loci=n_loci,
         dry_run=dry_run,
     )
 

@@ -1066,9 +1066,18 @@ def _fit_predict_ridge_probe(
     y_centered = y_train - y_mean
 
     n_train, n_features = z_train.shape
+    eff_lambda = max(ridge_lambda, float(n_features) / float(max(1, n_train)))
+    if n_features > n_train:
+        kernel = (z_train @ z_train.T) / float(n_train)
+        alpha = np.linalg.solve(
+            kernel + eff_lambda * np.eye(n_train, dtype=np.float64),
+            y_centered / float(n_train),
+        )
+        return np.asarray((z_eval @ z_train.T) @ alpha + y_mean, dtype=np.float64)
+
     gram = (z_train.T @ z_train) / float(n_train)
     rhs = (z_train.T @ y_centered) / float(n_train)
-    weights = np.linalg.solve(gram + ridge_lambda * np.eye(n_features, dtype=np.float64), rhs)
+    weights = np.linalg.solve(gram + eff_lambda * np.eye(n_features, dtype=np.float64), rhs)
     return np.asarray(z_eval @ weights + y_mean, dtype=np.float64)
 
 

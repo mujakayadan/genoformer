@@ -116,6 +116,7 @@ class BenchConfig(_StrictModel):
     output_dir: Path | None = None
     seed: int = Field(default=42, ge=0)
     n_samples: int = Field(default=256, ge=2)
+    n_loci: int = Field(default=256, ge=16)
     dry_run: bool = False
 
     @field_validator("checkpoint_path")
