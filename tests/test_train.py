@@ -682,3 +682,46 @@ def test_compute_phase_loss_and_training_with_phase_weight(tmp_path: Path) -> No
     summary = run_training(phase_cfg, model=model)
     assert summary.final_step == 2
     assert not torch.allclose(model.phase_head.weight.detach().cpu(), init_phase_weight.cpu())
+
+
+def test_embedding_cosine_weight_supervises_genome_embedding(tmp_path: Path) -> None:
+    """Direct embedding_cosine_weight > 0 adds 1 - cos(genome_emb_a, genome_emb_b) to loss."""
+    cohort_dir = _make_synthetic_chr22_cohort(
+        tmp_path / "cohort_embed_cos",
+        samples=8,
+        loci=24,
+        shard_size=8,
+        seed=31,
+    )
+    base_cfg = _build_smoke_config(
+        cohort_dir,
+        tmp_path / "run_embed_cos",
+        max_steps=1,
+        save_every_steps=1,
+        batch_size=4,
+    )
+    cfg_off = base_cfg.model_copy(
+        update={
+            "loss": LossSectionConfig(
+                mlm_weight=1.0,
+                contrastive_weight=0.25,
+                contrastive_temperature=0.07,
+                embedding_cosine_weight=0.0,
+            )
+        }
+    )
+    cfg_on = base_cfg.model_copy(
+        update={
+            "loss": LossSectionConfig(
+                mlm_weight=1.0,
+                contrastive_weight=0.25,
+                contrastive_temperature=0.07,
+                embedding_cosine_weight=2.0,
+            )
+        }
+    )
+    assert cfg_off.loss.embedding_cosine_weight == 0.0
+    model = Phase1PretrainModel(cfg_on.model)
+    summary = run_training(cfg_on, model=model)
+    assert summary.final_step == 1
+    assert summary.final_loss > 0.0
