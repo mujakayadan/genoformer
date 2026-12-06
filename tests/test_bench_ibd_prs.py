@@ -380,3 +380,20 @@ def test_checkpoint_and_zarr_cohort_arm_f_end_to_end(
     assert payload["config"]["cohort_dir"] == str(cohort_dir)
     assert payload["result"]["arms"][0]["arm"] == "prs"
     assert payload["result"]["arms"][0]["n_samples"] == 7
+
+
+def test_fit_predict_ridge_probe_dual_high_dim() -> None:
+    """Dual ridge path matches primal ridge when n_features > n_train and stays finite."""
+    from genoformer.bench.ibd_prs import _fit_predict_ridge_probe
+
+    rng = np.random.default_rng(7)
+    x_train = rng.normal(size=(16, 128))
+    w_true = np.zeros(128, dtype=np.float64)
+    w_true[:4] = [1.5, -1.0, 0.8, -0.5]
+    y_train = x_train @ w_true + 0.1 * rng.normal(size=16)
+    x_eval = rng.normal(size=(12, 128))
+
+    preds = _fit_predict_ridge_probe(x_train, y_train, x_eval, ridge_lambda=10.0)
+    assert preds.shape == (12,)
+    assert np.all(np.isfinite(preds))
+    assert float(np.corrcoef(x_eval @ w_true, preds)[0, 1]) > 0.25

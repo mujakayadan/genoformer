@@ -1066,9 +1066,18 @@ def _fit_predict_ridge_probe(
     y_centered = y_train - y_mean
 
     n_train, n_features = z_train.shape
+    eff_lambda = max(ridge_lambda, float(n_features) / float(max(1, n_train)))
+    if n_features > n_train:
+        kernel = (z_train @ z_train.T) / float(n_train)
+        alpha = np.linalg.solve(
+            kernel + eff_lambda * np.eye(n_train, dtype=np.float64),
+            y_centered / float(n_train),
+        )
+        return np.asarray((z_eval @ z_train.T) @ alpha + y_mean, dtype=np.float64)
+
     gram = (z_train.T @ z_train) / float(n_train)
     rhs = (z_train.T @ y_centered) / float(n_train)
-    weights = np.linalg.solve(gram + ridge_lambda * np.eye(n_features, dtype=np.float64), rhs)
+    weights = np.linalg.solve(gram + eff_lambda * np.eye(n_features, dtype=np.float64), rhs)
     return np.asarray(z_eval @ weights + y_mean, dtype=np.float64)
 
 
@@ -1170,7 +1179,9 @@ def _evaluate_prs_from_checkpoint(
                 backbone_out, _, _ = model(
                     states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
                 )
-            emb_chunks.append(backbone_out.genome_embedding.float().cpu().numpy())
+            genome_np = backbone_out.genome_embedding.float().cpu().numpy()
+            blocks_np = backbone_out.block_states.float().reshape(end - start, -1).cpu().numpy()
+            emb_chunks.append(np.concatenate([genome_np, blocks_np], axis=1))
 
     embeddings = np.concatenate(emb_chunks, axis=0).astype(np.float64)
     dosages = np.asarray(batch.target_dosage, dtype=np.float64)

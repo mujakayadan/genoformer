@@ -9,6 +9,7 @@ import io
 import json
 import re
 import struct
+import tempfile
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -34,6 +35,17 @@ DEFAULT_CHR22_BCF_URL: Final[str] = (
     "https://storage.googleapis.com/gcp-public-data--gnomad/resources/hgdp_1kg/"
     "phased_haplotypes_v2/hgdp1kgp_chr22.filtered.SNV_INDEL.phased.shapeit5.bcf"
 )
+
+
+def hgdp_bcf_url(chrom_id: int) -> str:
+    """Return the gnomAD v3.1.2 HGDP+1kG phased BCF URL for autosome 1..22."""
+    if not (1 <= chrom_id <= 22):
+        raise ValueError(f"chrom_id must be in 1..22, got {chrom_id}")
+    return (
+        "https://storage.googleapis.com/gcp-public-data--gnomad/resources/hgdp_1kg/"
+        f"phased_haplotypes_v2/hgdp1kgp_chr{chrom_id}.filtered.SNV_INDEL.phased.shapeit5.bcf"
+    )
+
 
 _BCF_TYPE_SIZES: Final[dict[int, int]] = {
     1: 1,  # int8
@@ -615,17 +627,19 @@ def _fetch_sample_meta(url: str) -> dict[str, str]:
 def download_and_prepare(
     output_dir: Path,
     *,
+    chrom_id: int = 22,
     target_loci: int = 2048,
     min_maf: float = 0.05,
     min_bp: int = 17_000_000,
     meta_url: str = DEFAULT_SAMPLE_META_URL,
-    bcf_url: str = DEFAULT_CHR22_BCF_URL,
+    bcf_url: str | None = None,
 ) -> dict[str, object]:
-    """Stream gnomAD v3.1.2 HGDP+1kG chr22 phased BCF + metadata over HTTPS into Zarr v3."""
+    """Stream gnomAD v3.1.2 HGDP+1kG phased BCF + metadata over HTTPS into Zarr v3."""
+    resolved_bcf_url = hgdp_bcf_url(chrom_id) if bcf_url is None else bcf_url
     sample_to_region = _fetch_sample_meta(meta_url)
     try:
         with (
-            _open_https_stream(bcf_url, timeout_s=120.0) as resp,
+            _open_https_stream(resolved_bcf_url, timeout_s=120.0) as resp,
             gzip.GzipFile(fileobj=resp, mode="rb") as gz_stream,
         ):
             return convert_bcf_stream_to_zarr(
@@ -635,13 +649,158 @@ def download_and_prepare(
                 target_loci=target_loci,
                 min_maf=min_maf,
                 min_bp=min_bp,
-                chrom_id=22,
+                chrom_id=chrom_id,
                 shard_id="shard_0000",
                 assembly="GRCh38",
                 source="gnomad_v3.1.2_hgdp_1kg",
             )
     except (urllib.error.URLError, TimeoutError, EOFError, OSError, ValueError) as exc:
-        raise RuntimeError(f"Failed to stream HGDP+1kG chr22 BCF from {bcf_url}: {exc}") from exc
+        raise RuntimeError(
+            f"Failed to stream HGDP+1kG chr{chrom_id} BCF from {resolved_bcf_url}: {exc}"
+        ) from exc
+
+
+def _read_zarr_array(group: zarr.Group, name: str, dtype: type[np.generic]) -> np.ndarray:
+    """Read a Zarr v3 child array into a NumPy array with the requested dtype."""
+    node = group[name]
+    if not isinstance(node, zarr.Array):
+        raise TypeError(f"Expected Zarr array at {name!r}, got {type(node).__name__}")
+    return np.asarray(node[:], dtype=dtype)
+
+
+def split_zarr_cohort(
+    source_dir: Path,
+    split_output_dir: Path,
+    *,
+    seed: int = 42,
+    val_fraction: float = 0.15,
+    train_shard_size: int = 500,
+) -> dict[str, object]:
+    """Deterministically split a Zarr v3 cohort into stratified train/ and val/ cohorts."""
+    if not (0.0 < val_fraction < 1.0):
+        raise ValueError("val_fraction must be in (0.0, 1.0)")
+    if train_shard_size < 1:
+        raise ValueError("train_shard_size must be >= 1")
+
+    shard_dirs = sorted(p for p in source_dir.glob("*.zarr") if p.is_dir())
+    if not shard_dirs:
+        raise FileNotFoundError(f"No .zarr shards found in {source_dir}")
+
+    haps_list: list[np.ndarray] = []
+    lai_list: list[np.ndarray] = []
+    anc_list: list[np.ndarray] = []
+    first_group = zarr.open_group(str(shard_dirs[0]), mode="r")
+    chrom_label = str(first_group.attrs.get("chromosome", "22"))
+    raw_pops = first_group.attrs.get("populations")
+    populations = [str(p) for p in raw_pops] if isinstance(raw_pops, list) else list(HGDP_REGIONS)
+    raw_min_maf = first_group.attrs.get("min_maf", 0.05)
+    min_maf = float(raw_min_maf) if isinstance(raw_min_maf, (int, float)) else 0.05
+    assembly = str(first_group.attrs.get("assembly", "GRCh38"))
+    source_attr = str(first_group.attrs.get("source", "gnomad_v3.1.2_hgdp_1kg"))
+
+    chromosomes = _read_zarr_array(first_group, "chromosomes", np.uint8)
+    positions_bp = _read_zarr_array(first_group, "positions_bp", np.int64)
+    positions_cm = _read_zarr_array(first_group, "positions_cm", np.float32)
+    ref_alleles = _read_zarr_array(first_group, "ref_alleles", np.uint8)
+    alt_alleles = _read_zarr_array(first_group, "alt_alleles", np.uint8)
+
+    for shard_path in shard_dirs:
+        grp = zarr.open_group(str(shard_path), mode="r")
+        haps_list.append(_read_zarr_array(grp, "haplotypes", np.uint8))
+        lai_list.append(_read_zarr_array(grp, "lai_tracts", np.uint8))
+        anc_list.append(_read_zarr_array(grp, "global_ancestry", np.float32))
+
+    haplotypes = np.concatenate(haps_list, axis=0)
+    lai_tracts = np.concatenate(lai_list, axis=0)
+    global_ancestry = np.concatenate(anc_list, axis=0)
+
+    n_total = int(haplotypes.shape[0])
+    if n_total < 2:
+        raise ValueError(f"Need at least 2 samples to split, got {n_total}")
+
+    pop_labels = np.argmax(global_ancestry, axis=1)
+    rng = np.random.default_rng(seed)
+    train_parts: list[np.ndarray] = []
+    val_parts: list[np.ndarray] = []
+
+    for pop_idx in sorted(int(x) for x in np.unique(pop_labels)):
+        reg_indices = np.flatnonzero(pop_labels == pop_idx)
+        reg_perm = reg_indices[rng.permutation(len(reg_indices))]
+        if len(reg_perm) == 1:
+            train_parts.append(reg_perm)
+            continue
+        n_val_reg = max(1, min(len(reg_perm) - 1, round(len(reg_perm) * val_fraction)))
+        val_parts.append(reg_perm[:n_val_reg])
+        train_parts.append(reg_perm[n_val_reg:])
+
+    train_idx = np.concatenate(train_parts)
+    val_idx = np.concatenate(val_parts) if val_parts else np.empty(0, dtype=np.intp)
+    if len(val_idx) == 0:
+        raise ValueError("Validation split is empty; increase val_fraction or sample count")
+
+    # Shuffle across regions so shards are well-mixed.
+    train_idx = train_idx[rng.permutation(len(train_idx))]
+    val_idx = val_idx[rng.permutation(len(val_idx))]
+
+    def _write_split(split_name: str, indices: np.ndarray, shard_size: int) -> dict[str, object]:
+        out_dir = split_output_dir / split_name
+        shard_names: list[str] = []
+        for shard_num, start in enumerate(range(0, len(indices), shard_size)):
+            chunk_idx = indices[start : start + shard_size]
+            shard_id = f"shard_{shard_num:04d}"
+            _write_zarr_shard(
+                out_dir,
+                shard_id,
+                haplotypes=haplotypes[chunk_idx],
+                lai_tracts=lai_tracts[chunk_idx],
+                global_ancestry=global_ancestry[chunk_idx],
+                chromosomes=chromosomes,
+                positions_bp=positions_bp,
+                positions_cm=positions_cm,
+                ref_alleles=ref_alleles,
+                alt_alleles=alt_alleles,
+                chrom_label=chrom_label,
+                populations=populations,
+                min_maf=min_maf,
+                assembly=assembly,
+                source=source_attr,
+            )
+            shard_names.append(f"{shard_id}.zarr")
+        manifest = _build_cohort_manifest(out_dir, shard_names)
+        manifest_path = out_dir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        verify_cohort_manifest(out_dir)
+        split_pops = pop_labels[indices]
+        region_counts = {
+            populations[idx]: int(np.sum(split_pops == idx))
+            for idx in sorted(int(x) for x in np.unique(split_pops))
+        }
+        return {
+            "dir": str(out_dir),
+            "n_samples": len(indices),
+            "n_loci": int(haplotypes.shape[1]),
+            "n_shards": len(shard_names),
+            "shards": shard_names,
+            "manifest_path": str(manifest_path),
+            "region_counts": region_counts,
+        }
+
+    train_info = _write_split("train", train_idx, train_shard_size)
+    val_info = _write_split("val", val_idx, len(val_idx))
+    return {
+        "source_dir": str(source_dir),
+        "split_output_dir": str(split_output_dir),
+        "seed": seed,
+        "val_fraction": val_fraction,
+        "n_total": n_total,
+        "n_loci": int(haplotypes.shape[1]),
+        "pos_bp_min": int(positions_bp[0]),
+        "pos_bp_max": int(positions_bp[-1]),
+        "train": train_info,
+        "val": val_info,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -652,6 +811,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=Path("data/real_hgdp_1kg_chr22"),
         help="Output Zarr v3 cohort directory (default: data/real_hgdp_1kg_chr22)",
+    )
+    parser.add_argument(
+        "--chrom",
+        type=int,
+        default=22,
+        help="Autosome number 1..22 to ingest (default: 22)",
     )
     parser.add_argument(
         "--loci",
@@ -683,15 +848,84 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional local sample metadata .tsv / .tsv.bgz path",
     )
+    parser.add_argument(
+        "--split",
+        action="store_true",
+        help="Split ingested cohort into stratified train/ and val/ subdirectories under --out",
+    )
+    parser.add_argument(
+        "--split-from",
+        type=Path,
+        default=None,
+        help="Optional existing Zarr cohort directory to split into --out/{train,val}",
+    )
+    parser.add_argument(
+        "--val-fraction",
+        type=float,
+        default=0.15,
+        help="Validation fraction when splitting (default: 0.15)",
+    )
+    parser.add_argument(
+        "--train-shard-size",
+        type=int,
+        default=500,
+        help="Samples per train shard when splitting (default: 500)",
+    )
+    parser.add_argument(
+        "--seed",
+        type=int,
+        default=42,
+        help="Random seed for deterministic stratified splitting (default: 42)",
+    )
     args = parser.parse_args(argv)
 
-    if args.bcf is not None or args.meta is not None:
+    if args.split_from is not None:
+        summary = split_zarr_cohort(
+            args.split_from,
+            args.out,
+            seed=args.seed,
+            val_fraction=args.val_fraction,
+            train_shard_size=args.train_shard_size,
+        )
+    elif args.split:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_path = Path(tmp_dir)
+            if args.bcf is not None or args.meta is not None:
+                if args.bcf is None or args.meta is None:
+                    parser.error("--bcf and --meta must be provided together")
+                raw_summary = prepare_from_local_files(
+                    args.bcf,
+                    args.meta,
+                    tmp_path,
+                    chrom_id=args.chrom,
+                    target_loci=args.loci,
+                    min_maf=args.min_maf,
+                    min_bp=args.min_bp,
+                )
+            else:
+                raw_summary = download_and_prepare(
+                    tmp_path,
+                    chrom_id=args.chrom,
+                    target_loci=args.loci,
+                    min_maf=args.min_maf,
+                    min_bp=args.min_bp,
+                )
+            split_summary = split_zarr_cohort(
+                tmp_path,
+                args.out,
+                seed=args.seed,
+                val_fraction=args.val_fraction,
+                train_shard_size=args.train_shard_size,
+            )
+            summary = {**split_summary, "ingest": raw_summary}
+    elif args.bcf is not None or args.meta is not None:
         if args.bcf is None or args.meta is None:
             parser.error("--bcf and --meta must be provided together")
         summary = prepare_from_local_files(
             args.bcf,
             args.meta,
             args.out,
+            chrom_id=args.chrom,
             target_loci=args.loci,
             min_maf=args.min_maf,
             min_bp=args.min_bp,
@@ -699,6 +933,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         summary = download_and_prepare(
             args.out,
+            chrom_id=args.chrom,
             target_loci=args.loci,
             min_maf=args.min_maf,
             min_bp=args.min_bp,
