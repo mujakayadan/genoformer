@@ -7,6 +7,7 @@ import gzip
 import hashlib
 import io
 import json
+import tempfile
 import urllib.error
 import urllib.request
 from collections import Counter
@@ -186,6 +187,7 @@ def _parse_variant_line(
     chrom_label: str,
     sample_col_indices: list[int],
     min_maf: float,
+    min_bp: int = 0,
 ) -> tuple[int, str, str, float, np.ndarray] | None:
     """Parse one VCF body line; return `(pos_bp, ref, alt, maf, hap_row)` or None."""
     if not line or line.startswith("#"):
@@ -208,6 +210,8 @@ def _parse_variant_line(
         return None
 
     pos_bp = int(fields[1])
+    if pos_bp < min_bp:
+        return None
     n_samples = len(sample_col_indices)
     haps = np.empty((n_samples, 2), dtype=np.uint8)
     alt_count = 0
@@ -237,6 +241,7 @@ def convert_vcf_stream_to_zarr(
     *,
     target_loci: int = 1024,
     min_maf: float = 0.05,
+    min_bp: int = 0,
     chrom_id: int = 22,
     shard_id: str = "shard_0000",
     assembly: str = "GRCh37",
@@ -247,6 +252,8 @@ def convert_vcf_stream_to_zarr(
         raise ValueError("target_loci must be >= 1")
     if not (0.0 <= min_maf <= 0.5):
         raise ValueError("min_maf must be in [0.0, 0.5]")
+    if min_bp < 0:
+        raise ValueError("min_bp must be >= 0")
 
     chrom_label = str(chrom_id)
     sample_col_indices: list[int] = []
@@ -284,6 +291,7 @@ def convert_vcf_stream_to_zarr(
             chrom_label=chrom_label,
             sample_col_indices=sample_col_indices,
             min_maf=min_maf,
+            min_bp=min_bp,
         )
         if parsed is None:
             continue
@@ -372,6 +380,7 @@ def prepare_from_local_files(
     *,
     target_loci: int = 1024,
     min_maf: float = 0.05,
+    min_bp: int = 0,
     chrom_id: int = 22,
     shard_id: str = "shard_0000",
     assembly: str = "GRCh37",
@@ -389,6 +398,7 @@ def prepare_from_local_files(
                 output_dir,
                 target_loci=target_loci,
                 min_maf=min_maf,
+                min_bp=min_bp,
                 chrom_id=chrom_id,
                 shard_id=shard_id,
                 assembly=assembly,
@@ -401,6 +411,7 @@ def prepare_from_local_files(
             output_dir,
             target_loci=target_loci,
             min_maf=min_maf,
+            min_bp=min_bp,
             chrom_id=chrom_id,
             shard_id=shard_id,
             assembly=assembly,
@@ -426,6 +437,7 @@ def download_and_prepare(
     *,
     target_loci: int = 1024,
     min_maf: float = 0.05,
+    min_bp: int = 0,
     source: str = "phase3",
     panel_urls: tuple[str, ...] | None = None,
     vcf_urls: tuple[str, ...] | None = None,
@@ -454,6 +466,7 @@ def download_and_prepare(
                     output_dir,
                     target_loci=target_loci,
                     min_maf=min_maf,
+                    min_bp=min_bp,
                     chrom_id=22,
                     shard_id="shard_0000",
                     assembly=assembly,
@@ -591,12 +604,14 @@ def main() -> None:
     )
     parser.add_argument(
         "--output-dir",
+        "--out",
         type=Path,
         default=Path("data/real_1000g_chr22"),
         help="Output cohort directory (default: data/real_1000g_chr22)",
     )
     parser.add_argument(
         "--target-loci",
+        "--loci",
         type=int,
         default=1024,
         help="Number of common biallelic SNPs to collect (default: 1024)",
@@ -606,6 +621,12 @@ def main() -> None:
         type=float,
         default=0.05,
         help="Minimum minor allele frequency threshold (default: 0.05)",
+    )
+    parser.add_argument(
+        "--min-bp",
+        type=int,
+        default=0,
+        help="Minimum variant base-pair position (skip variants with pos < min_bp; default: 0)",
     )
     parser.add_argument(
         "--split-out",
@@ -648,11 +669,30 @@ def main() -> None:
             train_samples=args.train_samples,
             train_shard_size=args.train_shard_size,
         )
+    elif args.train_samples is not None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            raw_summary = download_and_prepare(
+                Path(tmp_dir),
+                target_loci=args.target_loci,
+                min_maf=args.min_maf,
+                min_bp=args.min_bp,
+                source=args.source,
+            )
+            split_summary = split_zarr_cohort(
+                Path(tmp_dir),
+                args.output_dir,
+                seed=args.seed,
+                val_ratio=args.val_ratio,
+                train_samples=args.train_samples,
+                train_shard_size=args.train_shard_size,
+            )
+            summary = {**split_summary, "download": raw_summary}
     else:
         summary = download_and_prepare(
             args.output_dir,
             target_loci=args.target_loci,
             min_maf=args.min_maf,
+            min_bp=args.min_bp,
             source=args.source,
         )
     print(json.dumps(summary, indent=2, sort_keys=True))
