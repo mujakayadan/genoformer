@@ -115,6 +115,7 @@ class BenchConfig(_StrictModel):
     cohort_dir: Path | None = None
     output_dir: Path | None = None
     seed: int = Field(default=42, ge=0)
+    n_samples: int = Field(default=256, ge=2)
     dry_run: bool = False
 
     @field_validator("checkpoint_path")
