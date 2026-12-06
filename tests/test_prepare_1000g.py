@@ -238,3 +238,41 @@ def test_prepare_nygc_ped_format_and_grch38_metadata(tmp_path: Path) -> None:
     assert train_shard.attrs["assembly"] == "GRCh38"
     assert train_shard.attrs["source"] == "1000_genomes_nygc_30x"
     assert "nygc30x-grch38" in mod.SOURCE_PRESETS
+
+
+def test_min_bp_skips_variants_below_threshold(tmp_path: Path) -> None:
+    mod = _load_prepare_module()
+    panel_path = tmp_path / "test.panel"
+    vcf_path = tmp_path / "test_chr22.vcf.gz"
+    cohort_dir = tmp_path / "cohort_min_bp"
+
+    _write_synthetic_panel(panel_path)
+    _write_synthetic_vcf_gz(vcf_path)
+
+    summary = mod.prepare_from_local_files(
+        vcf_path,
+        panel_path,
+        cohort_dir,
+        target_loci=3,
+        min_maf=0.05,
+        min_bp=16000500,
+    )
+
+    assert summary["n_loci"] == 3
+    assert summary["pos_bp_min"] == 16000500
+    assert summary["pos_bp_max"] == 16002000
+
+    dataset = ZarrCohortDataset(cohort_dir, verify_manifest=True)
+    first = next(iter(dataset))
+    assert np.array_equal(
+        first.positions_bp, np.array([16000500, 16001100, 16002000], dtype=np.int64)
+    )
+
+    with pytest.raises(ValueError, match="min_bp"):
+        mod.prepare_from_local_files(
+            vcf_path,
+            panel_path,
+            tmp_path / "cohort_bad_min_bp",
+            target_loci=1,
+            min_bp=-1,
+        )
