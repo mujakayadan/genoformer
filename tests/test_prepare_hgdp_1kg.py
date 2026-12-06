@@ -319,3 +319,118 @@ def test_validate_https_url_rejects_non_https() -> None:
         mod._validate_https_url("http://example.com/a.bcf")
     with pytest.raises(ValueError, match="https://"):
         mod._validate_https_url("file:///tmp/a.bcf")
+
+
+def test_split_zarr_cohort_stratified_and_sharded(tmp_path: Path) -> None:
+    mod = _load_prepare_module()
+    raw_dir = tmp_path / "raw"
+    split_dir = tmp_path / "split"
+
+    # 20 samples across 3 regions: AFR=10, EUR=6, EAS=4
+    n_samples = 20
+    n_loci = 6
+    n_pops = len(mod.HGDP_REGIONS)
+    pop_indices = np.array([0] * 10 + [4] * 6 + [3] * 4, dtype=np.uint8)
+    haplotypes = np.zeros((n_samples, n_loci, 2), dtype=np.uint8)
+    # Encode sample index in haplotypes[:, 0, 0] + [:, 1, 0] to verify disjoint split
+    for idx in range(n_samples):
+        haplotypes[idx, 0, 0] = idx % 2
+        haplotypes[idx, 1, 0] = (idx // 2) % 2
+    lai_tracts = np.broadcast_to(pop_indices[:, None, None], (n_samples, n_loci, 2)).copy()
+    global_ancestry = np.zeros((n_samples, n_pops), dtype=np.float32)
+    global_ancestry[np.arange(n_samples), pop_indices] = 1.0
+
+    mod._write_zarr_shard(
+        raw_dir,
+        "shard_0000",
+        haplotypes=haplotypes,
+        lai_tracts=lai_tracts,
+        global_ancestry=global_ancestry,
+        chromosomes=np.full(n_loci, 22, dtype=np.uint8),
+        positions_bp=np.arange(17_000_000, 17_000_000 + n_loci * 100, 100, dtype=np.int64),
+        positions_cm=np.linspace(0.0, 0.01, n_loci, dtype=np.float32),
+        ref_alleles=np.full(n_loci, ord("A"), dtype=np.uint8),
+        alt_alleles=np.full(n_loci, ord("G"), dtype=np.uint8),
+        chrom_label="22",
+        populations=list(mod.HGDP_REGIONS),
+        min_maf=0.05,
+    )
+
+    summary = mod.split_zarr_cohort(
+        raw_dir,
+        split_dir,
+        seed=42,
+        val_fraction=0.2,
+        train_shard_size=7,
+    )
+
+    train_info = summary["train"]
+    val_info = summary["val"]
+    assert summary["n_total"] == 20
+    # AFR: round(10*0.2)=2 val, 8 train; EUR: round(6*0.2)=1 val, 5 train; EAS: round(4*0.2)=1 val, 3 train
+    assert val_info["region_counts"] == {"AFR": 2, "EAS": 1, "EUR": 1}
+    assert train_info["region_counts"] == {"AFR": 8, "EAS": 3, "EUR": 5}
+    assert train_info["n_samples"] == 16
+    assert val_info["n_samples"] == 4
+    assert train_info["n_shards"] == 3  # 7 + 7 + 2
+
+    assert verify_cohort_manifest(split_dir / "train") is True
+    assert verify_cohort_manifest(split_dir / "val") is True
+
+    train_ds = ZarrCohortDataset(split_dir / "train", verify_manifest=True)
+    val_ds = ZarrCohortDataset(split_dir / "val", verify_manifest=True)
+    assert len(train_ds) == 16
+    assert len(val_ds) == 4
+
+
+def test_main_split_from_local_files(tmp_path: Path) -> None:
+    mod = _load_prepare_module()
+    meta_path = tmp_path / "meta.tsv.bgz"
+    bcf_path = tmp_path / "test_chr22.bcf"
+    out_dir = tmp_path / "cohort_split"
+
+    _write_synthetic_meta_tsv_bgz(meta_path)
+    _write_synthetic_bcf_gz(bcf_path)
+
+    # Synthetic dataset has 7 samples (1 per region), so test --split-from on a 14-sample cohort
+    # or test CLI error on invalid val_fraction.
+    with pytest.raises(ValueError, match="val_fraction"):
+        mod.split_zarr_cohort(tmp_path, out_dir, val_fraction=1.5)
+
+    # Duplicate the 7-sample shard into a 14-sample raw cohort and test --split-from CLI
+    raw_dir = tmp_path / "raw_14"
+    mod.prepare_from_local_files(
+        bcf_path,
+        meta_path,
+        raw_dir,
+        target_loci=3,
+        min_maf=0.05,
+        min_bp=17_000_000,
+        shard_id="shard_0000",
+    )
+    mod.prepare_from_local_files(
+        bcf_path,
+        meta_path,
+        raw_dir,
+        target_loci=3,
+        min_maf=0.05,
+        min_bp=17_000_000,
+        shard_id="shard_0001",
+    )
+    rc = mod.main(
+        [
+            "--split-from",
+            str(raw_dir),
+            "--out",
+            str(out_dir),
+            "--val-fraction",
+            "0.5",
+            "--train-shard-size",
+            "4",
+        ]
+    )
+    assert rc == 0
+    assert verify_cohort_manifest(out_dir / "train") is True
+    assert verify_cohort_manifest(out_dir / "val") is True
+    assert len(ZarrCohortDataset(out_dir / "train", verify_manifest=True)) == 7
+    assert len(ZarrCohortDataset(out_dir / "val", verify_manifest=True)) == 7
