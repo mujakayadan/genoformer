@@ -36,6 +36,17 @@ DEFAULT_CHR22_BCF_URL: Final[str] = (
     "phased_haplotypes_v2/hgdp1kgp_chr22.filtered.SNV_INDEL.phased.shapeit5.bcf"
 )
 
+
+def hgdp_bcf_url(chrom_id: int) -> str:
+    """Return the gnomAD v3.1.2 HGDP+1kG phased BCF URL for autosome 1..22."""
+    if not (1 <= chrom_id <= 22):
+        raise ValueError(f"chrom_id must be in 1..22, got {chrom_id}")
+    return (
+        "https://storage.googleapis.com/gcp-public-data--gnomad/resources/hgdp_1kg/"
+        f"phased_haplotypes_v2/hgdp1kgp_chr{chrom_id}.filtered.SNV_INDEL.phased.shapeit5.bcf"
+    )
+
+
 _BCF_TYPE_SIZES: Final[dict[int, int]] = {
     1: 1,  # int8
     2: 2,  # int16
@@ -616,17 +627,19 @@ def _fetch_sample_meta(url: str) -> dict[str, str]:
 def download_and_prepare(
     output_dir: Path,
     *,
+    chrom_id: int = 22,
     target_loci: int = 2048,
     min_maf: float = 0.05,
     min_bp: int = 17_000_000,
     meta_url: str = DEFAULT_SAMPLE_META_URL,
-    bcf_url: str = DEFAULT_CHR22_BCF_URL,
+    bcf_url: str | None = None,
 ) -> dict[str, object]:
-    """Stream gnomAD v3.1.2 HGDP+1kG chr22 phased BCF + metadata over HTTPS into Zarr v3."""
+    """Stream gnomAD v3.1.2 HGDP+1kG phased BCF + metadata over HTTPS into Zarr v3."""
+    resolved_bcf_url = hgdp_bcf_url(chrom_id) if bcf_url is None else bcf_url
     sample_to_region = _fetch_sample_meta(meta_url)
     try:
         with (
-            _open_https_stream(bcf_url, timeout_s=120.0) as resp,
+            _open_https_stream(resolved_bcf_url, timeout_s=120.0) as resp,
             gzip.GzipFile(fileobj=resp, mode="rb") as gz_stream,
         ):
             return convert_bcf_stream_to_zarr(
@@ -636,13 +649,15 @@ def download_and_prepare(
                 target_loci=target_loci,
                 min_maf=min_maf,
                 min_bp=min_bp,
-                chrom_id=22,
+                chrom_id=chrom_id,
                 shard_id="shard_0000",
                 assembly="GRCh38",
                 source="gnomad_v3.1.2_hgdp_1kg",
             )
     except (urllib.error.URLError, TimeoutError, EOFError, OSError, ValueError) as exc:
-        raise RuntimeError(f"Failed to stream HGDP+1kG chr22 BCF from {bcf_url}: {exc}") from exc
+        raise RuntimeError(
+            f"Failed to stream HGDP+1kG chr{chrom_id} BCF from {resolved_bcf_url}: {exc}"
+        ) from exc
 
 
 def _read_zarr_array(group: zarr.Group, name: str, dtype: type[np.generic]) -> np.ndarray:
@@ -798,6 +813,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Output Zarr v3 cohort directory (default: data/real_hgdp_1kg_chr22)",
     )
     parser.add_argument(
+        "--chrom",
+        type=int,
+        default=22,
+        help="Autosome number 1..22 to ingest (default: 22)",
+    )
+    parser.add_argument(
         "--loci",
         type=int,
         default=2048,
@@ -876,6 +897,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.bcf,
                     args.meta,
                     tmp_path,
+                    chrom_id=args.chrom,
                     target_loci=args.loci,
                     min_maf=args.min_maf,
                     min_bp=args.min_bp,
@@ -883,6 +905,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 raw_summary = download_and_prepare(
                     tmp_path,
+                    chrom_id=args.chrom,
                     target_loci=args.loci,
                     min_maf=args.min_maf,
                     min_bp=args.min_bp,
@@ -902,6 +925,7 @@ def main(argv: list[str] | None = None) -> int:
             args.bcf,
             args.meta,
             args.out,
+            chrom_id=args.chrom,
             target_loci=args.loci,
             min_maf=args.min_maf,
             min_bp=args.min_bp,
@@ -909,6 +933,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         summary = download_and_prepare(
             args.out,
+            chrom_id=args.chrom,
             target_loci=args.loci,
             min_maf=args.min_maf,
             min_bp=args.min_bp,

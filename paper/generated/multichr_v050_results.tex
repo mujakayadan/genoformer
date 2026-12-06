@@ -1,0 +1,39 @@
+\begin{table}[t]
+\centering
+\caption{Native 4,096-locus validation results on HGDP+1kG chr22 (\texttt{step\_00004300} with direct \texttt{embedding\_cosine\_weight=2.0} vs.\ \texttt{step\_00006000} multi-chromosome \texttt{chr20+chr21+chr22} training, $n=256$ samples, $L=4{,}096$ loci).}
+\label{tab:multichr_v050_arms}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llccc}
+\hline
+Arm & Metric & \texttt{step\_00004300} (chr22) & \texttt{step\_00006000} (chr20--22) & Baseline \\
+\hline
+Arm A (Imputation) & $R^2_{\text{overall}}$ / $R^2_{\text{low-freq}}$ & 0.1579 / 0.0267 & \textbf{0.1601} / \textbf{0.0279} & 0.0010 (\texttt{maf\_mean} low-freq) \\
+Arm B (Phasing) & SER / Flip Error & \textbf{0.2037} / \textbf{0.0900} & 0.3053 / 0.1443 & 0.3191 / 0.1494 (\texttt{linear\_probe}) \\
+Arm C (Ancestry) & Super-Pop Acc. / Dirichlet $L_1$ & \textbf{0.3247} / 0.2149 & \textbf{0.3247} / \textbf{0.2135} & 0.8052 / 0.1389 (\texttt{dosage\_probe}) \\
+Arm D (LAI) & Per-SNP Acc. / Macro F1 & 0.3165 / 0.2092 (Pass) & \textbf{0.3219} / \textbf{0.2165} (Pass) & 0.1953 / 0.0926 (\texttt{dosage\_probe}) \\
+Arm E (Cross-Chip) & Mean Cos. / p05 / Kinship F1 & 0.9546 / 0.8323 / 1.0000 (Pass) & \textbf{0.9672} / \textbf{0.8812} / \textbf{1.0000} (Pass) & 0.4418 (KING) / 0.2083 (hap-ibd) \\
+Arm F (PRS, $n=77$) & AUROC / Non-EUR $\Delta$ vs.\ LDpred2 & 0.5603 / +0.1032 & \textbf{0.6014} / \textbf{+0.1211} & 0.5319 (LDpred2) \\
+\hline
+\end{tabular}%
+}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{PGS Catalog chr22 ridge probe comparison across representation levels on HGDP+1kG validation ($n=613$ samples: 429 train / 184 eval, $L=8{,}192$ SNPs).}
+\label{tab:multichr_v050_pgs}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{lcccc}
+\hline
+PGS ID (Trait, Matched SNPs) & Checkpoint & \texttt{genome\_emb} $R^2$ / AUROC & \texttt{block\_states} $R^2$ / AUROC & \texttt{genome+block} $R^2$ / AUROC \\
+\hline
+\texttt{PGS000012} (CAD, 31/461) & \texttt{step\_00004000} & 0.0531 / 0.6639 & \textbf{0.1118} / \textbf{0.6814} & 0.1117 / 0.6813 \\
+\texttt{PGS000012} (CAD, 31/461) & \texttt{step\_00006000} & \textbf{0.0576} / 0.6619 & 0.0938 / 0.6635 & 0.0941 / 0.6635 \\
+\texttt{PGS000036} (T2D, 115/2563) & \texttt{step\_00004000} & 0.0410 / 0.6031 & 0.0684 / \textbf{0.6182} & \textbf{0.0688} / 0.6155 \\
+\texttt{PGS000036} (T2D, 115/2563) & \texttt{step\_00006000} & \textbf{0.0461} / 0.5970 & 0.0549 / 0.6065 & 0.0557 / 0.6050 \\
+\texttt{PGS000092} (Hematocrit, 36/452) & \texttt{step\_00004000} & 0.0228 / 0.6575 & -0.0220 / 0.6090 & -0.0226 / 0.6079 \\
+\texttt{PGS000092} (Hematocrit, 36/452) & \texttt{step\_00006000} & \textbf{0.0279} / \textbf{0.6599} & -0.0263 / 0.5959 & -0.0250 / 0.5953 \\
+\hline
+\end{tabular}%
+}
+\end{table}

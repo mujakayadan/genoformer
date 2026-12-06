@@ -434,3 +434,12 @@ def test_main_split_from_local_files(tmp_path: Path) -> None:
     assert verify_cohort_manifest(out_dir / "val") is True
     assert len(ZarrCohortDataset(out_dir / "train", verify_manifest=True)) == 7
     assert len(ZarrCohortDataset(out_dir / "val", verify_manifest=True)) == 7
+
+
+def test_hgdp_bcf_url_supports_autosomes_and_rejects_invalid() -> None:
+    """hgdp_bcf_url resolves autosome 1..22 URLs and rejects out-of-range chromosomes."""
+    mod = _load_prepare_module()
+    assert mod.hgdp_bcf_url(20).endswith("hgdp1kgp_chr20.filtered.SNV_INDEL.phased.shapeit5.bcf")
+    assert mod.hgdp_bcf_url(22) == mod.DEFAULT_CHR22_BCF_URL
+    with pytest.raises(ValueError, match=r"1\.\.22"):
+        mod.hgdp_bcf_url(23)
