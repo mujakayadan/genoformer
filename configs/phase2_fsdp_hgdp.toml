@@ -1,0 +1,78 @@
+# Phase 2 multi-GPU FSDP + activation checkpointing configuration for HGDP+1kG (7 genetic regions).
+# Launch (single-node 8x GPU, e.g. DigitalOcean 8x H100):
+#   uv run torchrun --standalone --nproc_per_node=8 -m genoformer.train --config configs/phase2_fsdp_hgdp.toml
+# Prepare all 22 autosomes first:
+#   for c in $(seq 1 22); do uv run python scripts/prepare_hgdp_1kg.py --chrom $c --loci 8192 --split --out data/real_hgdp_1kg_chr${c}_scaled; done
+
+[run]
+name = "phase2-fsdp-hgdp"
+experiment_name = "genoformer-phase2-hgdp"
+seed = 42
+output_dir = "runs/phase2_fsdp_hgdp"
+
+[data]
+cohort_paths = [
+  "data/real_hgdp_1kg_chr20_scaled/train",
+  "data/real_hgdp_1kg_chr21_scaled/train",
+  "data/real_hgdp_1kg_chr22_scaled/train",
+]
+verify_manifest = true
+batch_size = 16
+num_workers = 4
+prefetch_factor = 4
+window_size = 4096
+window_stride = 4096
+shuffle_shards = true
+mlm_mask_ratio_min = 0.15
+mlm_mask_ratio_max = 0.35
+chips = ["23andme_v5", "ancestrydna_v2", "ftdna"]
+contrastive_pairing = true
+phased_inputs = false
+
+[model]
+d_model = 512
+n_heads = 16
+n_local_layers = 12
+n_global_layers = 4
+window_size = 1024
+dropout = 0.1
+attention_dropout = 0.1
+n_ancestry_pops = 7
+use_natten = true
+
+[training]
+max_steps = 50000
+warmup_steps = 1000
+learning_rate = 2e-4
+min_learning_rate = 1e-5
+weight_decay = 0.01
+grad_clip_norm = 1.0
+precision = "bf16"
+grad_accum_steps = 2
+ddp_find_unused_parameters = false
+distributed_strategy = "fsdp"
+fsdp_sharding_strategy = "FULL_SHARD"
+fsdp_cpu_offload = false
+activation_checkpointing = true
+
+[loss]
+mlm_weight = 1.0
+contrastive_weight = 1.0
+contrastive_temperature = 0.07
+mlm_class_balance = false
+phase_weight = 0.25
+embedding_cosine_weight = 2.0
+
+[checkpoint]
+save_every_steps = 2000
+keep_last = 3
+resume_from = ""
+nan_lr_decay_factor = 0.5
+nan_consecutive_limit = 2
+max_nan_rollbacks = 3
+
+[telemetry]
+log_every_steps = 50
+gpu_util_min_percent = 60.0
+gpu_util_window_s = 900.0
+cross_chip_min_cosine = 0.95

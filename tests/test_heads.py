@@ -306,6 +306,25 @@ def test_prs_covariate_conditioning_and_genotype_fallback() -> None:
         prs_no_cov(genome_emb, covariates=covariates)
 
 
+def test_prs_block_states_attention_pooling_and_masking() -> None:
+    torch.manual_seed(29)
+    cfg = _small_config(n_covariates=0)
+    prs = PRSHead(cfg)
+    genome_emb = torch.randn(2, cfg.d_model, requires_grad=True)
+    block_states = torch.randn(2, 4, cfg.d_model, requires_grad=True)
+    block_mask = torch.tensor([[True, True, False, False], [True, True, True, False]])
+
+    base = prs(genome_emb)
+    with_blocks = prs(genome_emb, block_states=block_states, block_mask=block_mask)
+    assert not torch.allclose(with_blocks.prediction, base.prediction)
+
+    loss = prs.compute_loss(with_blocks, torch.randn(2))
+    loss.backward()
+    assert block_states.grad is not None
+    assert bool(torch.isfinite(block_states.grad).all())
+    assert torch.allclose(block_states.grad[0, 2:], torch.zeros_like(block_states.grad[0, 2:]))
+
+
 def test_head_edge_cases_and_active_uncertainty_loss() -> None:
     cfg = _small_config(n_covariates=0, n_ancestry_pops=3)
     imp = ImputationHead(cfg)
