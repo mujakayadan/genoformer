@@ -15,7 +15,7 @@ cohort_paths = [
   "data/real_hgdp_1kg_chr22_scaled/train",
 ]
 verify_manifest = true
-batch_size = 16
+batch_size = 8
 num_workers = 4
 prefetch_factor = 4
 window_size = 4096
@@ -46,7 +46,7 @@ min_learning_rate = 1e-5
 weight_decay = 0.01
 grad_clip_norm = 1.0
 precision = "bf16"
-grad_accum_steps = 1
+grad_accum_steps = 2
 ddp_find_unused_parameters = false
 activation_checkpointing = true
 

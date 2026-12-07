@@ -10,6 +10,8 @@
 
 set -euo pipefail
 
+export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+
 MODE="${1:-single}"
 CHROMS="${CHROMS:-20 21 22}"
 LOCI="${LOCI:-8192}"
@@ -20,7 +22,7 @@ if ! command -v uv >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
-uv sync --frozen
+uv sync --frozen --extra gpu
 
 for c in $CHROMS; do
   out_dir="data/real_hgdp_1kg_chr${c}_scaled"
