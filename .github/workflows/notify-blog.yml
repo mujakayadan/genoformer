@@ -31,4 +31,4 @@ jobs:
             -H "Authorization: Bearer $BLOG_DISPATCH_TOKEN" \
             -H "X-GitHub-Api-Version: 2022-11-28" \
             -d "$payload" \
-            "https://api.github.com/repos/mujakayadan/blog-mujakayadan/dispatches"
+            "https://api.github.com/repos/mujakayadan/blog/dispatches"
