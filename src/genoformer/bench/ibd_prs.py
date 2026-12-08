@@ -856,6 +856,30 @@ def evaluate_multi_ancestry_prs(
     )
 
 
+_ARM_E_HEADERS: dict[str, str] = {
+    "Cosine Sim": r"Cosine Sim ($\uparrow$)",
+    "Macro F1": r"Macro F1 ($\uparrow$)",
+    "Distant F1": r"Distant F1 ($\uparrow$)",
+}
+_ARM_E_HIGHER_IS_BETTER: dict[str, bool] = {
+    "Cosine Sim": True,
+    "Macro F1": True,
+    "Distant F1": True,
+}
+_ARM_F_HEADERS: dict[str, str] = {
+    "GF AUROC": r"GF AUROC ($\uparrow$)",
+    "LDpred2 AUROC": r"LDpred2 AUROC ($\uparrow$)",
+    "Linear AUROC": r"Linear AUROC ($\uparrow$)",
+    "GF R2": r"GF $R^2$ ($\uparrow$)",
+    "LDpred2 R2": r"LDpred2 $R^2$ ($\uparrow$)",
+    "Linear R2": r"Linear $R^2$ ($\uparrow$)",
+}
+_ARM_F_BOLD_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("GF AUROC", "LDpred2 AUROC", "Linear AUROC"),
+    ("GF R2", "LDpred2 R2", "Linear R2"),
+)
+
+
 def build_arm_e_latex_rows(result: ArmECrossChipIBDResult) -> list[dict[str, object]]:
     """Build tabular rows for Challenge Arm E LaTeX export."""
     return [
@@ -1006,6 +1030,8 @@ def evaluate_cross_chip_ibd_arm(context: BenchmarkContext) -> BenchmarkArmResult
             caption="Challenge Arm E: Cross-Chip Consistency and IBD Kinship F1.",
             label="tab:arm_e_cross_chip_ibd",
             path=context.latex_dir / "arm_e_cross_chip_ibd.tex",
+            headers=_ARM_E_HEADERS,
+            higher_is_better=_ARM_E_HIGHER_IS_BETTER,
             allowed_root=context.latex_dir,
         )
 
@@ -1304,9 +1330,11 @@ def evaluate_prs_arm(context: BenchmarkContext) -> BenchmarkArmResult:
     if context.latex_dir is not None:
         export_latex_table(
             build_arm_f_latex_rows(res),
-            caption="Challenge Arm F: Multi-Ancestry Epistatic PRS AUROC and R^2.",
+            caption="Challenge Arm F: Multi-Ancestry Epistatic PRS AUROC and R2.",
             label="tab:arm_f_prs",
             path=context.latex_dir / "arm_f_prs.tex",
+            headers=_ARM_F_HEADERS,
+            bold_row_groups=_ARM_F_BOLD_GROUPS,
             allowed_root=context.latex_dir,
         )
 
@@ -1399,13 +1427,17 @@ def run_arms_e_f(
             caption="Challenge Arm E: Cross-Chip Consistency and IBD Kinship F1.",
             label="tab:arm_e_cross_chip_ibd",
             path=latex_dir / "arm_e_cross_chip_ibd.tex",
+            headers=_ARM_E_HEADERS,
+            higher_is_better=_ARM_E_HIGHER_IS_BETTER,
             allowed_root=latex_dir,
         )
         export_latex_table(
             build_arm_f_latex_rows(arm_f),
-            caption="Challenge Arm F: Multi-Ancestry Epistatic PRS AUROC and R^2.",
+            caption="Challenge Arm F: Multi-Ancestry Epistatic PRS AUROC and R2.",
             label="tab:arm_f_prs",
             path=latex_dir / "arm_f_prs.tex",
+            headers=_ARM_F_HEADERS,
+            bold_row_groups=_ARM_F_BOLD_GROUPS,
             allowed_root=latex_dir,
         )
 

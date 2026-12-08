@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -241,6 +242,59 @@ def export_json_report(
     return resolved
 
 
+def _numeric_cell_value(value: object) -> float | None:
+    """Return finite float value for numeric table cells, else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    numeric = float(value)
+    return numeric if math.isfinite(numeric) else None
+
+
+def _column_winners(
+    rows: Sequence[Mapping[str, object]],
+    higher_is_better: Mapping[str, bool],
+) -> set[tuple[int, str]]:
+    """Identify (row_idx, col) pairs achieving the best value in each metric column."""
+    winners: set[tuple[int, str]] = set()
+    for col, maximize in higher_is_better.items():
+        scored = [
+            (idx, val)
+            for idx, row in enumerate(rows)
+            if (val := _numeric_cell_value(row.get(col))) is not None
+        ]
+        if not scored:
+            continue
+        best = max(v for _, v in scored) if maximize else min(v for _, v in scored)
+        for idx, val in scored:
+            if abs(val - best) <= 1e-12:
+                winners.add((idx, col))
+    return winners
+
+
+def _row_group_winners(
+    rows: Sequence[Mapping[str, object]],
+    bold_row_groups: Sequence[Sequence[str]],
+    *,
+    higher_is_better: bool = True,
+) -> set[tuple[int, str]]:
+    """Identify (row_idx, col) pairs winning across column groups within each row."""
+    winners: set[tuple[int, str]] = set()
+    for idx, row in enumerate(rows):
+        for group in bold_row_groups:
+            scored = [
+                (col, val)
+                for col in group
+                if (val := _numeric_cell_value(row.get(col))) is not None
+            ]
+            if not scored:
+                continue
+            best = max(v for _, v in scored) if higher_is_better else min(v for _, v in scored)
+            for col, val in scored:
+                if abs(val - best) <= 1e-12:
+                    winners.add((idx, col))
+    return winners
+
+
 def export_latex_table(
     rows: Sequence[Mapping[str, object]],
     caption: str,
@@ -248,6 +302,9 @@ def export_latex_table(
     path: Path,
     *,
     columns: Sequence[str] | None = None,
+    headers: Mapping[str, str] | None = None,
+    higher_is_better: Mapping[str, bool] | None = None,
+    bold_row_groups: Sequence[Sequence[str]] | None = None,
     allowed_root: Path | None = None,
 ) -> Path:
     """Render rows as a clean LaTeX tabular snippet and write it to disk."""
@@ -261,18 +318,42 @@ def export_latex_table(
     if not col_names:
         raise ValueError("columns must be non-empty")
 
+    winners: set[tuple[int, str]] = set()
+    if higher_is_better:
+        winners |= _column_winners(rows, higher_is_better)
+    if bold_row_groups:
+        winners |= _row_group_winners(rows, bold_row_groups)
+
     col_spec = " ".join("l" if idx == 0 else "r" for idx in range(len(col_names)))
-    header = " & ".join(f"\\textbf{{{escape_latex(col)}}}" for col in col_names) + r" \\"
+    header = (
+        " & ".join(
+            f"\\textbf{{{headers[col]}}}"
+            if headers is not None and col in headers
+            else f"\\textbf{{{escape_latex(col)}}}"
+            for col in col_names
+        )
+        + r" \\"
+    )
 
     body_lines: list[str] = []
-    for row in rows:
-        cells = [escape_latex(row.get(col, "")) for col in col_names]
+    for idx, row in enumerate(rows):
+        cells = []
+        for col in col_names:
+            text = escape_latex(row.get(col, ""))
+            cells.append(f"\\textbf{{{text}}}" if (idx, col) in winners else text)
         body_lines.append(" & ".join(cells) + r" \\")
+
+    caption_tex = escape_latex(caption)
+    if (higher_is_better or bold_row_groups) and "higher is better" not in caption.lower():
+        caption_tex += (
+            r" Best value per metric in \textbf{bold};"
+            r" $\uparrow$ higher is better, $\downarrow$ lower is better."
+        )
 
     lines = [
         r"\begin{table}[htbp]",
         r"\centering",
-        f"\\caption{{{escape_latex(caption)}}}",
+        f"\\caption{{{caption_tex}}}",
         f"\\label{{{label}}}",
         r"\small",
         f"\\begin{{tabular}}{{{col_spec}}}",

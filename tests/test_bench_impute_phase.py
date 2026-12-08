@@ -111,7 +111,8 @@ def test_deterministic_arms_a_and_b_end_to_end(tmp_path: Path) -> None:
     tex_content = arm_a_tex.read_text(encoding="utf-8")
     assert r"\begin{tabular}" in tex_content
     assert r"\label{tab:arm_a_imputation}" in tex_content
-    assert r"r2\_common" in tex_content
+    assert r"$R^2_{\text{common}}$ ($\uparrow$)" in tex_content
+    assert r"\textbf{" in tex_content
 
     # Verify structured JSON diagnostics were emitted to logger stream.
     log_lines = [line for line in stderr_buf.getvalue().splitlines() if line.strip()]

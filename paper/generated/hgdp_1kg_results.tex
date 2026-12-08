@@ -1,33 +1,33 @@
 \begin{table}[htbp]
 \centering
-\caption{Challenge Arms A--F on HGDP+1kG chr22 ($n=256$ benchmark suite): zero-shot NYGC 1000G transfer ($L=2{,}048$, 2,500 steps) vs.\ scaled multi-region HGDP+1kG training ($L=8{,}192$, 3,000 steps, \texttt{phase\_weight=0.5}, \texttt{mlm\_class\_balance=true}, \texttt{n\_ancestry\_pops=7}).}
+\caption{Challenge Arms A--F on HGDP+1kG chr22 ($n=256$ benchmark suite): zero-shot NYGC 1000G transfer ($L=2{,}048$, 2,500 steps) vs.\ scaled multi-region HGDP+1kG training ($L=8{,}192$, 3,000 steps, \texttt{phase\_weight=0.5}, \texttt{mlm\_class\_balance=true}, \texttt{n\_ancestry\_pops=7}). Best value per metric in \textbf{bold}; $\uparrow$ higher is better, $\downarrow$ lower is better.}
 \label{tab:hgdp_arms_comparison}
 \small
 \resizebox{\textwidth}{!}{\begin{tabular}{llrrr}
 \hline
 \textbf{Arm} & \textbf{Metric (Genoformer)} & \textbf{Zero-Shot NYGC} & \textbf{Scaled HGDP+1kG} & \textbf{Baseline (Scaled)} \\
 \hline
-Arm A (Imputation) & $R^2_{\text{overall}}$ / Conc. & 0.1331 / 0.5920 & 0.1418 / 0.4611 & 0.0119 / 0.3653 (\texttt{maf\_mean}) \\
+Arm A (Imputation) & $R^2_{\text{overall}}$ ($\uparrow$) / Conc.\ ($\uparrow$) & 0.1331 / \textbf{0.5920} & \textbf{0.1418} / 0.4611 & 0.0119 / 0.3653 (\texttt{maf\_mean}) \\
 Arm B (Phasing) & SER / FER ($\downarrow$) & 0.4311 / 0.2177 & \textbf{0.3228} / \textbf{0.1498} & 0.5043 / 0.2354 (\texttt{random}) \\
-Arm C (Global Anc.) & Super-pop Acc. / L1 & 0.1818 / 0.2429 & \textbf{0.4286} / \textbf{0.1729} & 0.4026 / 0.1754 (\texttt{dosage\_probe}) \\
-Arm D (LAI) & Macro F1 / Per-SNP Acc. & 0.1328 / 0.2313 & \textbf{0.3235} / \textbf{0.4613} & 0.2316 / 0.5325 (\texttt{dosage\_probe}) \\
-Arm E (Cross-Chip) & Mean $\cos$ / p05 $\cos$ & \textbf{0.99996} / \textbf{0.999998} & 0.8726 / 0.3708 & Gate $\ge 0.95$ (Failed on scaled) \\
-Arm E (IBD) & Kinship F1 / p95 (ms) & 1.0000 / 3.12 & 1.0000 / 2.49 & 0.4418 (KING), 0.2083 (hap-ibd) \\
-Arm F (PRS) & AUROC / Non-EUR $\Delta R^2$ & 0.6006 / $-0.1812$ & 0.4945 / $+0.0176$ & 0.7032 AUROC (LDpred2) \\
+Arm C (Global Anc.) & Super-pop Acc.\ ($\uparrow$) / L1 ($\downarrow$) & 0.1818 / 0.2429 & \textbf{0.4286} / \textbf{0.1729} & 0.4026 / 0.1754 (\texttt{dosage\_probe}) \\
+Arm D (LAI) & Macro F1 ($\uparrow$) / Per-SNP Acc.\ ($\uparrow$) & 0.1328 / 0.2313 & \textbf{0.3235} / 0.4613 & 0.2316 / \textbf{0.5325} (\texttt{dosage\_probe}) \\
+Arm E (Cross-Chip) & Mean $\cos$ ($\uparrow$) / p05 $\cos$ ($\uparrow$) & \textbf{0.99996} / \textbf{0.999998} & 0.8726 / 0.3708 & Gate $\ge 0.95$ (Failed on scaled) \\
+Arm E (IBD) & Kinship F1 ($\uparrow$) / p95 ms ($\downarrow$) & \textbf{1.0000} / 3.12 & \textbf{1.0000} / \textbf{2.49} & 0.4418 (KING), 0.2083 (hap-ibd) \\
+Arm F (PRS) & AUROC ($\uparrow$) / Non-EUR $\Delta R^2$ ($\uparrow$) & 0.6006 / $-0.1812$ & 0.4945 / \textbf{+0.0176} & \textbf{0.7032} AUROC (LDpred2) \\
 \hline
 \end{tabular}}
 \end{table}
 
 \begin{table}[htbp]
 \centering
-\caption{Per-region HGDP+1kG chr22 breakdown across in-distribution (AFR, AMR, EAS, EUR) and out-of-distribution (OOD: CSA, MID, OCE) populations for zero-shot NYGC transfer ($n=4{,}091$, $L=2{,}048$) and scaled HGDP+1kG validation ($n=613$, $L=8{,}192$).}
+\caption{Per-region HGDP+1kG chr22 breakdown across in-distribution (AFR, AMR, EAS, EUR) and out-of-distribution (OOD: CSA, MID, OCE) populations for zero-shot NYGC transfer ($n=4{,}091$, $L=2{,}048$) and scaled HGDP+1kG validation ($n=613$, $L=8{,}192$). Best overall value in \textbf{bold}; $\uparrow$ higher is better.}
 \label{tab:hgdp_per_region}
 \small
 \resizebox{\textwidth}{!}{\begin{tabular}{llrrrrrr}
 \hline
  & & \multicolumn{3}{c}{\textbf{Zero-Shot NYGC ($n=4{,}091$)}} & \multicolumn{3}{c}{\textbf{Scaled HGDP+1kG Val ($n=613$)}} \\
 
-\textbf{Region} & \textbf{Split} & \textbf{$n$} & \textbf{Imp.\ $R^2$} & \textbf{Anc.\ Acc.} & \textbf{$n$} & \textbf{Imp.\ $R^2$} & \textbf{Anc.\ Acc.} \\
+\textbf{Region} & \textbf{Split} & \textbf{$n$} & \textbf{Imp.\ $R^2$ ($\uparrow$)} & \textbf{Anc.\ Acc.\ ($\uparrow$)} & \textbf{$n$} & \textbf{Imp.\ $R^2$ ($\uparrow$)} & \textbf{Anc.\ Acc.\ ($\uparrow$)} \\
 \hline
 AFR & In-dist & 986 & 0.1245 & 0.5642 & 148 & 0.0980 & 0.7273 \\
 AMR & In-dist & 549 & 0.1487 & 0.0848 & 82 & 0.1555 & 0.1200 \\
@@ -38,21 +38,21 @@ CSA & OOD & 782 & 0.1414 & 0.2255 & 117 & 0.1614 & 0.2000 \\
 MID & OOD & 157 & 0.1494 & 0.0000 & 24 & 0.1575 & 0.0000 \\
 OCE & OOD & 30 & 0.1383 & 0.0000 & 4 & 0.1607 & 0.0000 \\
 \hline
-\textbf{Overall} & All & 4,091 & 0.1417 & 0.2769 & 613 & 0.1442 & 0.3315 \\
+\textbf{Overall} & All & 4,091 & 0.1417 & 0.2769 & 613 & \textbf{0.1442} & \textbf{0.3315} \\
 \hline
 \end{tabular}}
 \end{table}
 
 \begin{table}[htbp]
 \centering
-\caption{PGS Catalog chr22 ridge probe evaluation on HGDP+1kG: zero-shot NYGC ($L=2{,}048$, $n_{\text{train}}=2{,}864$, $n_{\text{eval}}=1{,}227$) vs.\ scaled HGDP+1kG ($L=8{,}192$, $n_{\text{train}}=429$, $n_{\text{eval}}=184$).}
+\caption{PGS Catalog chr22 ridge probe evaluation on HGDP+1kG: zero-shot NYGC ($L=2{,}048$, $n_{\text{train}}=2{,}864$, $n_{\text{eval}}=1{,}227$) vs.\ scaled HGDP+1kG ($L=8{,}192$, $n_{\text{train}}=429$, $n_{\text{eval}}=184$). Best value per trait in \textbf{bold}; $\uparrow$ higher is better.}
 \label{tab:hgdp_pgs_catalog}
 \small
 \resizebox{\textwidth}{!}{\begin{tabular}{llrrrrrrrr}
 \hline
  & & \multicolumn{4}{c}{\textbf{Zero-Shot NYGC ($L=2{,}048$)}} & \multicolumn{4}{c}{\textbf{Scaled HGDP+1kG ($L=8{,}192$)}} \\
 
-\textbf{PGS ID} & \textbf{Trait} & \textbf{SNPs} & \textbf{$R^2$} & \textbf{Pearson $r$} & \textbf{AUROC} & \textbf{SNPs} & \textbf{$R^2$} & \textbf{Pearson $r$} & \textbf{AUROC} \\
+\textbf{PGS ID} & \textbf{Trait} & \textbf{SNPs} & \textbf{$R^2$ ($\uparrow$)} & \textbf{Pearson $r$ ($\uparrow$)} & \textbf{AUROC ($\uparrow$)} & \textbf{SNPs} & \textbf{$R^2$ ($\uparrow$)} & \textbf{Pearson $r$ ($\uparrow$)} & \textbf{AUROC ($\uparrow$)} \\
 \hline
 PGS000012 & Coronary artery disease & 6 & $-0.0015$ & $-0.0040$ & 0.5045 & 31 & \textbf{0.0503} & \textbf{0.2799} & \textbf{0.6265} \\
 PGS000036 & Type 2 diabetes (T2D) & 39 & 0.0031 & 0.0570 & 0.5129 & 115 & \textbf{0.0366} & \textbf{0.1995} & \textbf{0.6054} \\

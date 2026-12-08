@@ -23,6 +23,27 @@ from genoformer.logger import StructuredLogger
 
 _MAF_COMMON_MIN = 0.05
 _MAF_LOW_FREQ_MIN = 0.01
+
+_ARM_A_HEADERS: dict[str, str] = {
+    "r2_common": r"$R^2_{\text{common}}$ ($\uparrow$)",
+    "r2_low_freq": r"$R^2_{\text{low-freq}}$ ($\uparrow$)",
+    "r2_overall": r"$R^2_{\text{overall}}$ ($\uparrow$)",
+    "concordance": r"Concordance ($\uparrow$)",
+}
+_ARM_A_HIGHER_IS_BETTER: dict[str, bool] = {
+    "r2_common": True,
+    "r2_low_freq": True,
+    "r2_overall": True,
+    "concordance": True,
+}
+_ARM_B_HEADERS: dict[str, str] = {
+    "switch_error_rate": r"Switch Error ($\downarrow$)",
+    "flip_error_rate": r"Flip Error ($\downarrow$)",
+}
+_ARM_B_HIGHER_IS_BETTER: dict[str, bool] = {
+    "switch_error_rate": False,
+    "flip_error_rate": False,
+}
 _IMPUTATION_COMMON_R2_TARGET = 0.96
 _IMPUTATION_LOW_FREQ_R2_TARGET = 0.85
 _PHASING_SWITCH_ERROR_TARGET = 0.01
@@ -380,6 +401,8 @@ def _evaluate_imputation_checkpoint(
             caption="Challenge Arm A: MAF-stratified genotype imputation accuracy.",
             label="tab:arm_a_imputation",
             path=context.latex_dir / "arm_a_imputation.tex",
+            headers=_ARM_A_HEADERS,
+            higher_is_better=_ARM_A_HIGHER_IS_BETTER,
         )
 
     log.info("Evaluated Challenge Arm A (checkpoint)", passed=passed, **gf_metrics)
@@ -494,6 +517,8 @@ def evaluate_imputation_arm(
             caption="Challenge Arm A: MAF-stratified genotype imputation accuracy.",
             label="tab:arm_a_imputation",
             path=context.latex_dir / "arm_a_imputation.tex",
+            headers=_ARM_A_HEADERS,
+            higher_is_better=_ARM_A_HIGHER_IS_BETTER,
         )
 
     log.info("Evaluated Challenge Arm A", passed=passed, **gf_metrics)
@@ -755,6 +780,8 @@ def _evaluate_phasing_checkpoint(
             caption="Challenge Arm B: Haplotype phasing switch and flip error rates.",
             label="tab:arm_b_phasing",
             path=context.latex_dir / "arm_b_phasing.tex",
+            headers=_ARM_B_HEADERS,
+            higher_is_better=_ARM_B_HIGHER_IS_BETTER,
         )
 
     log.info("Evaluated Challenge Arm B (checkpoint)", passed=passed, **gf_metrics)
@@ -843,6 +870,8 @@ def evaluate_phasing_arm(
             caption="Challenge Arm B: Haplotype phasing switch and flip error rates.",
             label="tab:arm_b_phasing",
             path=context.latex_dir / "arm_b_phasing.tex",
+            headers=_ARM_B_HEADERS,
+            higher_is_better=_ARM_B_HIGHER_IS_BETTER,
         )
 
     log.info("Evaluated Challenge Arm B", passed=passed, **gf_metrics)
