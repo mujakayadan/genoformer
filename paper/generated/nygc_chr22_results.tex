@@ -1,6 +1,6 @@
 \begin{table}[htbp]
 \centering
-\caption{Phase~1 single-GPU (RTX~5070, 12\,GB) empirical baseline on NYGC 30x GRCh38 chr22 ($L=4096$, 2,600 train / 602 held-out val samples, $n=256$ eval).}
+\caption{Phase~1 single-GPU (RTX~5070, 12\,GB) empirical baseline on NYGC 30x GRCh38 chr22 ($L=4096$, 2,600 train / 602 held-out val samples, $n=256$ eval). Best value per metric vs.\ baseline in \textbf{bold}; $\uparrow$ higher is better, $\downarrow$ lower is better.}
 \label{tab:nygc_chr22_results}
 \small
 \renewcommand{\arraystretch}{1.2}
@@ -8,14 +8,14 @@
 \hline
 \textbf{Run (Window, Steps)} & \textbf{Arm} & \textbf{Genoformer Metric} & \textbf{Baseline / Target} & \textbf{Status} \\
 \hline
-Unfiltered chr22 (10.52--16.02\,Mb, 1,500 steps) & Arm A & $R^2 = 0.2280$, $\text{conc} = 0.7300$ & \texttt{maf\_mean}: $0.0321$ / $0.6721$ & Above baseline \\
- & Arm D & $\text{macro\_f1} = 0.2675$ & Harness check & Passed \\
- & Arm E & $\cos = 0.999998$, $\text{kinship\_f1} = 1.0$, $\text{p95} = 2.55\text{ ms}$ & $\cos \ge 0.97$, $\text{p95} \le 150\text{ ms}$ & Passed \\
+Unfiltered chr22 (10.52--16.02\,Mb, 1,500 steps) & Arm A & $R^2$ ($\uparrow$) = \textbf{0.2280}, $\text{conc}$ ($\uparrow$) = \textbf{0.7300} & \texttt{maf\_mean}: $0.0321$ / $0.6721$ & Above baseline \\
+ & Arm D & $\text{macro\_f1}$ ($\uparrow$) = \textbf{0.2675} & Harness check & Passed \\
+ & Arm E & $\cos$ ($\uparrow$) = \textbf{0.999998}, $\text{kinship\_f1}$ ($\uparrow$) = \textbf{1.0}, $\text{p95}$ ($\downarrow$) = \textbf{2.55\,ms} & $\cos \ge 0.97$, $\text{p95} \le 150\text{ ms}$ & Passed \\
 \hline
-Q-arm chr22 (17.00--18.14\,Mb, 2,500 steps) & Arm A & $R^2 = 0.1249$, $\text{conc} = 0.5839$ & \texttt{maf\_mean}: $0.0253$ / $0.3984$ & Above baseline \\
- & Arm B & $\text{SER} = 0.3937$ & \texttt{random\_phase}: $0.4535$ & Above baseline \\
- & Arm D & $\text{macro\_f1} = 0.2610$ & Harness check & Passed \\
- & Arm E & $\cos = 0.999999$, $\text{kinship\_f1} = 1.0$, $\text{p95} = 3.08\text{ ms}$ & $\cos \ge 0.97$, $\text{p95} \le 150\text{ ms}$ & Passed \\
+Q-arm chr22 (17.00--18.14\,Mb, 2,500 steps) & Arm A & $R^2$ ($\uparrow$) = \textbf{0.1249}, $\text{conc}$ ($\uparrow$) = \textbf{0.5839} & \texttt{maf\_mean}: $0.0253$ / $0.3984$ & Above baseline \\
+ & Arm B & $\text{SER}$ ($\downarrow$) = \textbf{0.3937} & \texttt{random\_phase}: $0.4535$ & Above baseline \\
+ & Arm D & $\text{macro\_f1}$ ($\uparrow$) = \textbf{0.2610} & Harness check & Passed \\
+ & Arm E & $\cos$ ($\uparrow$) = \textbf{0.999999}, $\text{kinship\_f1}$ ($\uparrow$) = \textbf{1.0}, $\text{p95}$ ($\downarrow$) = \textbf{3.08\,ms} & $\cos \ge 0.97$, $\text{p95} \le 150\text{ ms}$ & Passed \\
 \hline
 \end{tabular}
 \end{table}

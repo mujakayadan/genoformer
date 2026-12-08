@@ -27,6 +27,33 @@ from genoformer.bench.common import (
 from genoformer.logger import StructuredLogger
 from genoformer.model.heads import ancestry_labels_for_count
 
+_ARM_C_HEADERS: dict[str, str] = {
+    "super_population_accuracy": r"Super-Pop Acc.\ ($\uparrow$)",
+    "sub_population_accuracy": r"Sub-Pop Acc.\ ($\uparrow$)",
+    "dirichlet_l1_error": r"Dirichlet $L_1$ ($\downarrow$)",
+    "simplex_l1_error": r"Simplex $L_1$ ($\downarrow$)",
+    "cross_entropy": r"Cross-Entropy ($\downarrow$)",
+}
+_ARM_C_HIGHER_IS_BETTER: dict[str, bool] = {
+    "super_population_accuracy": True,
+    "sub_population_accuracy": True,
+    "dirichlet_l1_error": False,
+    "simplex_l1_error": False,
+    "cross_entropy": False,
+}
+_ARM_D_HEADERS: dict[str, str] = {
+    "per_snp_accuracy": r"Per-SNP Acc.\ ($\uparrow$)",
+    "macro_f1": r"Macro F1 ($\uparrow$)",
+    "switch_boundary_precision": r"Boundary Prec.\ ($\uparrow$)",
+    "switch_boundary_recall": r"Boundary Rec.\ ($\uparrow$)",
+}
+_ARM_D_HIGHER_IS_BETTER: dict[str, bool] = {
+    "per_snp_accuracy": True,
+    "macro_f1": True,
+    "switch_boundary_precision": True,
+    "switch_boundary_recall": True,
+}
+
 _ALLOWED_EXTERNAL_BINS: frozenset[str] = frozenset(
     {"neural-admixture", "admixture", "gnomix", "rfmix"}
 )
@@ -1339,6 +1366,8 @@ def _evaluate_global_ancestry_checkpoint(
             caption="Challenge Arm C: Global ancestry accuracy and Dirichlet L1 proportion error.",
             label="tab:arm_c_global_ancestry",
             path=context.latex_dir / "arm_c_global_ancestry.tex",
+            headers=_ARM_C_HEADERS,
+            higher_is_better=_ARM_C_HIGHER_IS_BETTER,
         )
 
     log.info("Evaluated Challenge Arm C (checkpoint)", passed=passed, **gf_dict)
@@ -1407,6 +1436,8 @@ def evaluate_global_ancestry_arm(
             caption="Challenge Arm C: Global ancestry accuracy and Dirichlet L1 proportion error.",
             label="tab:arm_c_global_ancestry",
             path=context.latex_dir / "arm_c_global_ancestry.tex",
+            headers=_ARM_C_HEADERS,
+            higher_is_better=_ARM_C_HIGHER_IS_BETTER,
         )
 
     return result
@@ -1557,6 +1588,8 @@ def _evaluate_lai_checkpoint(
             caption="Challenge Arm D: Local ancestry per-SNP accuracy, macro-F1, and switch-boundary precision.",
             label="tab:arm_d_lai",
             path=context.latex_dir / "arm_d_lai.tex",
+            headers=_ARM_D_HEADERS,
+            higher_is_better=_ARM_D_HIGHER_IS_BETTER,
         )
 
     log.info("Evaluated Challenge Arm D (checkpoint)", passed=passed, **gf_dict)
@@ -1624,6 +1657,8 @@ def evaluate_lai_arm(
             caption="Challenge Arm D: Local ancestry per-SNP accuracy, macro-F1, and switch-boundary precision.",
             label="tab:arm_d_lai",
             path=context.latex_dir / "arm_d_lai.tex",
+            headers=_ARM_D_HEADERS,
+            higher_is_better=_ARM_D_HIGHER_IS_BETTER,
         )
 
     return result

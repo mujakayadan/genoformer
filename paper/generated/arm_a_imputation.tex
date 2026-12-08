@@ -1,13 +1,13 @@
 \begin{table}[htbp]
 \centering
-\caption{Challenge Arm A: MAF-stratified genotype imputation accuracy.}
+\caption{Challenge Arm A: MAF-stratified genotype imputation accuracy. Best value per metric in \textbf{bold}; $\uparrow$ higher is better, $\downarrow$ lower is better.}
 \label{tab:arm_a_imputation}
 \small
 \begin{tabular}{l r r r r}
 \hline
-\textbf{Model} & \textbf{r2\_common} & \textbf{r2\_low\_freq} & \textbf{r2\_overall} & \textbf{concordance} \\
+\textbf{Model} & \textbf{$R^2_{\text{common}}$ ($\uparrow$)} & \textbf{$R^2_{\text{low-freq}}$ ($\uparrow$)} & \textbf{$R^2_{\text{overall}}$ ($\uparrow$)} & \textbf{Concordance ($\uparrow$)} \\
 \hline
-Genoformer & 0.9971 & 0.9971 & 0.9971 & 0.9988 \\
+Genoformer & \textbf{0.9971} & \textbf{0.9971} & \textbf{0.9971} & \textbf{0.9988} \\
 Beagle 5.4 (surrogate) & 0.9659 & 0.9659 & 0.9659 & 0.9946 \\
 STICI (surrogate) & 0.7152 & 0.7152 & 0.7152 & 0.7971 \\
 MAF Mean & 0.0684 & 0.0684 & 0.0684 & 0.5293 \\
