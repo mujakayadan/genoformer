@@ -14,7 +14,7 @@ export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:T
 
 MODE="${1:-single}"
 CHROMS="${CHROMS:-20 21 22}"
-LOCI="${LOCI:-8192}"
+LOCI="${LOCI:-16384}"
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "Installing uv..."

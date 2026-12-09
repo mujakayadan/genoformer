@@ -49,14 +49,16 @@ precision = "bf16"
 grad_accum_steps = 2
 ddp_find_unused_parameters = false
 activation_checkpointing = true
+compile_model = true
 
 [loss]
 mlm_weight = 1.0
 contrastive_weight = 1.0
 contrastive_temperature = 0.07
-mlm_class_balance = false
-phase_weight = 0.25
-embedding_cosine_weight = 2.0
+mlm_class_balance = true
+phase_weight = 0.5
+embedding_cosine_weight = 5.0
+ancestry_weight = 1.0
 
 [checkpoint]
 save_every_steps = 1000
