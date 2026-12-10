@@ -1,0 +1,19 @@
+\begin{table}[t]
+\centering
+\caption{Phase~2 scaling ablation on DigitalOcean $1\times$ RTX~6000~Ada (48\,GB, $d_{\text{model}}=512$, 12 local + 4 global layers) vs.\ Phase~1 RTX~5070 ($d_{\text{model}}=256$, \texttt{step\_00015000}) on HGDP+1kG chr22 validation ($n=256$ samples, $L=4{,}096$ loci, \texttt{probe\_split=179/77}). Best value per metric in \textbf{bold}; $\uparrow$ higher is better, $\downarrow$ lower is better.}
+\label{tab:phase2_do_results}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{llcccc}
+\hline
+\textbf{Arm} & \textbf{Metric} & \textbf{Phase 1 15k ($d=256$)} & \textbf{Phase 2 v1 6k ($d=512$)} & \textbf{Phase 2 v2 7k ($d=512$)} & \textbf{Baseline (v2 eval)} \\
+\hline
+Arm A (Imputation) & $R^2_{\text{overall}}$ ($\uparrow$) / Conc.\ ($\uparrow$) & \textbf{0.1632} / \textbf{0.5259} & 0.1610 / 0.5162 & 0.0331 / 0.3026 & 0.1076 / 0.4515 (\texttt{maf\_mean}) \\
+Arm B (Phasing) & SER / Flip Error ($\downarrow$) & \textbf{0.2078} / \textbf{0.0920} & 0.2522 / 0.1176 & 0.2259 / 0.1027 & 0.2861 / 0.1341 (\texttt{linear\_probe}) \\
+Arm C (Ancestry) & Super-Pop Acc.\ ($\uparrow$) / Dirichlet $L_1$ ($\downarrow$) & 0.3117 / 0.2188 & 0.3377 / 0.2216 & 0.4805 / 0.1888 & \textbf{0.6623} / \textbf{0.1565} (\texttt{dosage\_probe}) \\
+Arm D (LAI) & Per-SNP Acc.\ ($\uparrow$) / Macro F1 ($\uparrow$) & 0.3327 / 0.2186 & 0.3577 / 0.2409 & \textbf{0.4131} / \textbf{0.2642} & 0.2987 / 0.0767 (\texttt{dosage\_probe}) \\
+Arm E (Cross-Chip) & Mean Cos.\ ($\uparrow$) / Kinship F1 ($\uparrow$) & 0.9606 / \textbf{1.0000} & 0.9363 / \textbf{1.0000} & \textbf{0.9653} / \textbf{1.0000} & 0.4418 (KING) / 0.2083 (hap-ibd) \\
+Arm F (PRS, $n=77$) & AUROC / $R^2$ / Non-EUR $\Delta$ ($\uparrow$) & 0.6007 / 0.0179 / +0.1074 & 0.6128 / \textbf{0.0895} / \textbf{+0.1192} & 0.5628 / 0.0002 / -0.1035 & \textbf{0.6372} / 0.0544 (LDpred2) \\
+\hline
+\end{tabular}%
+}
+\end{table}
