@@ -2,7 +2,7 @@ name: Notify Blog
 
 on:
   push:
-    branches: [main, master, dev]
+    branches: [main]
     paths:
       - "paper/**"
       - "figures/**"
