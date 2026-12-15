@@ -131,6 +131,7 @@ class TrainingSectionConfig(_StrictConfig):
     fsdp_sharding_strategy: FsdpShardingMode = "FULL_SHARD"
     fsdp_cpu_offload: bool = False
     activation_checkpointing: bool = False
+    compile_model: bool = False
 
     @model_validator(mode="after")
     def _validate_lr_bounds(self) -> TrainingSectionConfig:
@@ -148,6 +149,7 @@ class LossSectionConfig(_StrictConfig):
     mlm_class_balance: bool = False
     phase_weight: float = Field(default=0.0, ge=0.0)
     embedding_cosine_weight: float = Field(default=0.0, ge=0.0)
+    ancestry_weight: float = Field(default=0.0, ge=0.0)
 
 
 class CheckpointSectionConfig(_StrictConfig):
@@ -257,6 +259,7 @@ class Phase1PretrainModel(nn.Module):
             nn.Linear(config.d_model, contrastive_dim),
         )
         self.phase_head = nn.Linear(config.d_model, 2)
+        self.ancestry_head = nn.Linear(config.d_model, config.n_ancestry_pops)
 
     def encode_view(
         self,
@@ -375,6 +378,21 @@ def compute_phase_loss(
         target_phase.to(dtype=torch.long).reshape(-1),
         ignore_index=PHASE_IGNORE_INDEX,
     )
+
+
+def compute_ancestry_loss(
+    ancestry_logits: Tensor,
+    target_ancestry: Tensor,
+) -> Tensor:
+    """Compute soft cross-entropy loss against global ancestry simplex targets."""
+    probs = target_ancestry.float()
+    row_sums = probs.sum(dim=-1, keepdim=True)
+    valid = row_sums.squeeze(-1) > 0.0
+    if not bool(valid.any()):
+        return ancestry_logits.float().sum() * 0.0
+    probs_valid = probs[valid] / row_sums[valid]
+    log_probs = nnf.log_softmax(ancestry_logits.float()[valid], dim=-1)
+    return -(probs_valid * log_probs).sum(dim=-1).mean()
 
 
 def compute_contrastive_loss(
@@ -596,7 +614,10 @@ def _save_training_checkpoint(
     else:
         if rank != 0:
             return None
-        target_model = model.module if isinstance(model, DistributedDataParallel) else model
+        inner_model = cast(nn.Module, getattr(model, "_orig_mod", model))
+        target_model = (
+            inner_model.module if isinstance(inner_model, DistributedDataParallel) else inner_model
+        )
         save_checkpoint(
             target_model,
             ckpt_dir,
@@ -717,9 +738,10 @@ def _compute_batch_losses(
         )
 
         phase_loss = torch.zeros((), dtype=torch.float32, device=device)
+        inner_model = getattr(model, "_orig_mod", model)
         base_model = cast(
             Phase1PretrainModel,
-            model.module if isinstance(model, DistributedDataParallel) else model,
+            inner_model.module if isinstance(inner_model, DistributedDataParallel) else inner_model,
         )
         target_phase: Tensor | None = None
         if config.loss.phase_weight > 0.0:
@@ -728,6 +750,17 @@ def _compute_batch_losses(
         else:
             # Keep phase_head in the autograd graph with zero grad when DDP has find_unused_parameters=False.
             phase_loss = base_model.phase_head(out_a.token_states).float().sum() * 0.0
+
+        target_ancestry: Tensor | None = None
+        if config.loss.ancestry_weight > 0.0:
+            target_ancestry = torch.as_tensor(
+                batch.global_ancestry, dtype=torch.float32, device=device
+            )
+            ancestry_loss = compute_ancestry_loss(
+                base_model.ancestry_head(out_a.genome_embedding), target_ancestry
+            )
+        else:
+            ancestry_loss = base_model.ancestry_head(out_a.genome_embedding).float().sum() * 0.0
 
         contrastive_loss = torch.zeros((), dtype=torch.float32, device=device)
         embedding_align_loss = torch.zeros((), dtype=torch.float32, device=device)
@@ -753,6 +786,11 @@ def _compute_batch_losses(
                     base_model.phase_head(out_b.token_states), target_phase
                 )
                 phase_loss = 0.5 * (phase_loss + phase_loss_b)
+            if target_ancestry is not None:
+                ancestry_loss_b = compute_ancestry_loss(
+                    base_model.ancestry_head(out_b.genome_embedding), target_ancestry
+                )
+                ancestry_loss = 0.5 * (ancestry_loss + ancestry_loss_b)
             contrastive_loss = compute_contrastive_loss(
                 proj_a,
                 proj_b,
@@ -772,6 +810,7 @@ def _compute_batch_losses(
             + config.loss.contrastive_weight * contrastive_loss
             + config.loss.phase_weight * phase_loss
             + config.loss.embedding_cosine_weight * embedding_align_loss
+            + config.loss.ancestry_weight * ancestry_loss
         )
 
     return total_loss, mlm_loss.detach(), contrastive_loss.detach(), cross_chip_cos
@@ -916,6 +955,8 @@ def run_training(
             last_verified_ckpt = resume_target
 
         wrapped_model = _wrap_distributed_model(raw_model, config, ctx, log)
+        if config.training.compile_model and ctx.device.type == "cuda":
+            wrapped_model = cast(nn.Module, torch.compile(wrapped_model))
         optimizer = torch.optim.AdamW(
             wrapped_model.parameters(),
             lr=config.training.learning_rate,
