@@ -55,10 +55,10 @@ compile_model = true
 mlm_weight = 1.0
 contrastive_weight = 1.0
 contrastive_temperature = 0.07
-mlm_class_balance = true
+mlm_class_balance = false
 phase_weight = 0.5
 embedding_cosine_weight = 5.0
-ancestry_weight = 1.0
+ancestry_weight = 2.0
 
 [checkpoint]
 save_every_steps = 1000
