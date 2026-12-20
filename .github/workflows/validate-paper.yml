@@ -1,0 +1,21 @@
+name: Validate Paper
+
+on:
+  pull_request:
+    paths:
+      - "paper/**"
+      - "figures/**"
+      - ".github/workflows/validate-paper.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    uses: mujakayadan/portfolio/.github/workflows/validate-paper-reusable.yml@main
+    with:
+      paper_dir: paper
+      tex_file: main.tex
+      bib_file: refs.bib
+      figure_dir: figures
