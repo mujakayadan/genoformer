@@ -701,13 +701,24 @@ def _load_training_checkpoint(
     return raw_step, raw_epoch, float(raw_lr_scale)
 
 
+@dataclass(frozen=True, slots=True)
+class _BatchLosses:
+    total_loss: Tensor
+    mlm_loss: Tensor
+    contrastive_loss: Tensor
+    phase_loss: Tensor
+    ancestry_loss: Tensor
+    embedding_align_loss: Tensor
+    cross_chip_cosine: float | None
+
+
 def _compute_batch_losses(
     model: nn.Module,
     batch: CollatedBatch,
     config: Phase1TrainConfig,
     device: torch.device,
     autocast_enabled: bool,
-) -> tuple[Tensor, Tensor, Tensor, float | None]:
+) -> _BatchLosses:
     """Run forward pass on paired cross-chip views and compute total pretraining loss."""
     chrom_ids = torch.as_tensor(batch.chromosomes, dtype=torch.long, device=device)
     positions_bp = torch.as_tensor(batch.positions_bp, dtype=torch.long, device=device)
@@ -813,7 +824,15 @@ def _compute_batch_losses(
             + config.loss.ancestry_weight * ancestry_loss
         )
 
-    return total_loss, mlm_loss.detach(), contrastive_loss.detach(), cross_chip_cos
+    return _BatchLosses(
+        total_loss=total_loss,
+        mlm_loss=mlm_loss.detach(),
+        contrastive_loss=contrastive_loss.detach(),
+        phase_loss=phase_loss.detach(),
+        ancestry_loss=ancestry_loss.detach(),
+        embedding_align_loss=embedding_align_loss.detach(),
+        cross_chip_cosine=cross_chip_cos,
+    )
 
 
 def _resolve_latest_checkpoint(checkpoints_root: Path, explicit_resume: str) -> Path | None:
@@ -981,6 +1000,9 @@ def run_training(
                 accum_loss_val = 0.0
                 accum_mlm_val = 0.0
                 accum_con_val = 0.0
+                accum_phase_val = 0.0
+                accum_anc_val = 0.0
+                accum_align_val = 0.0
                 accum_samples = 0
                 accum_tokens = 0
                 cross_chip_cos: float | None = None
@@ -994,23 +1016,26 @@ def run_training(
                         break
                     had_batches = True
                     micro_ran += 1
-                    loss, mlm_loss, con_loss, cos_val = _compute_batch_losses(
+                    batch_losses = _compute_batch_losses(
                         wrapped_model,
                         batch,
                         config,
                         ctx.device,
                         autocast_enabled,
                     )
-                    scaled_loss = loss / float(config.training.grad_accum_steps)
+                    scaled_loss = batch_losses.total_loss / float(config.training.grad_accum_steps)
                     scaled_loss.backward()
 
-                    accum_loss_val += float(loss.detach().item())
-                    accum_mlm_val += float(mlm_loss.item())
-                    accum_con_val += float(con_loss.item())
+                    accum_loss_val += float(batch_losses.total_loss.detach().item())
+                    accum_mlm_val += float(batch_losses.mlm_loss.item())
+                    accum_con_val += float(batch_losses.contrastive_loss.item())
+                    accum_phase_val += float(batch_losses.phase_loss.item())
+                    accum_anc_val += float(batch_losses.ancestry_loss.item())
+                    accum_align_val += float(batch_losses.embedding_align_loss.item())
                     accum_samples += len(batch.sample_ids)
                     accum_tokens += int(batch.view_a.input_states.size)
-                    if cos_val is not None:
-                        cross_chip_cos = cos_val
+                    if batch_losses.cross_chip_cosine is not None:
+                        cross_chip_cos = batch_losses.cross_chip_cosine
 
                 if micro_ran == 0:
                     break
@@ -1018,6 +1043,9 @@ def run_training(
                 mean_loss = accum_loss_val / float(micro_ran)
                 mean_mlm = accum_mlm_val / float(micro_ran)
                 mean_con = accum_con_val / float(micro_ran)
+                mean_phase = accum_phase_val / float(micro_ran)
+                mean_anc = accum_anc_val / float(micro_ran)
+                mean_align = accum_align_val / float(micro_ran)
 
                 next_step = step + 1
                 current_lr = compute_cosine_warmup_lr(
@@ -1051,6 +1079,9 @@ def run_training(
                         step_time_s=step_elapsed,
                         gpu_utilization_percent=sample_gpu_utilization_percent(ctx.local_rank),
                         cross_chip_cosine_similarity=cross_chip_cos,
+                        phase_loss=mean_phase,
+                        ancestry_loss=mean_anc,
+                        embedding_align_loss=mean_align,
                     )
                     if consecutive_nan >= config.checkpoint.nan_consecutive_limit:
                         if last_verified_ckpt is None:
@@ -1119,6 +1150,9 @@ def run_training(
                     step_time_s=step_elapsed,
                     gpu_utilization_percent=sample_gpu_utilization_percent(ctx.local_rank),
                     cross_chip_cosine_similarity=cross_chip_cos,
+                    phase_loss=mean_phase,
+                    ancestry_loss=mean_anc,
+                    embedding_align_loss=mean_align,
                 )
 
                 if (

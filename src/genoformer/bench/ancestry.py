@@ -1258,6 +1258,7 @@ def _evaluate_global_ancestry_checkpoint(
 
     mini_batch_size = min(16, total_samples)
     emb_chunks: list[np.ndarray] = []
+    head_prob_chunks: list[np.ndarray] = []
     with torch.inference_mode():
         for start in range(0, total_samples, mini_batch_size):
             end = min(total_samples, start + mini_batch_size)
@@ -1288,9 +1289,12 @@ def _evaluate_global_ancestry_checkpoint(
                 backbone_out, _, _ = model(
                     states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
                 )
+                head_logits = model.ancestry_head(backbone_out.genome_embedding)
             emb_chunks.append(backbone_out.genome_embedding.float().cpu().numpy())
+            head_prob_chunks.append(torch.softmax(head_logits.float(), dim=-1).cpu().numpy())
 
     embeddings = np.concatenate(emb_chunks, axis=0).astype(np.float64)
+    head_probs = np.concatenate(head_prob_chunks, axis=0).astype(np.float64)
     true_props = np.asarray(batch.global_ancestry, dtype=np.float64)
     row_sums = np.sum(true_props, axis=-1, keepdims=True)
     true_props = np.where(
@@ -1329,6 +1333,9 @@ def _evaluate_global_ancestry_checkpoint(
 
     gf_dict = _score_props(gf_pred_props)
     dosage_dict = _score_props(dosage_pred_props)
+    head_dict: dict[str, float] | None = None
+    if head_probs.shape[1] == eval_true_props.shape[1]:
+        head_dict = _score_props(head_probs[eval_idx])
     passed = (
         gf_dict["super_population_accuracy"] >= _ARM_C_SUPER_ACC_TARGET
         and gf_dict["dirichlet_l1_error"] <= _ARM_C_DIRICHLET_L1_TARGET
@@ -1341,6 +1348,10 @@ def _evaluate_global_ancestry_checkpoint(
         f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
     ]
 
+    baselines: dict[str, dict[str, float]] = {"dosage_linear_probe": dosage_dict}
+    if head_dict is not None:
+        baselines["ancestry_head"] = head_dict
+
     result = BenchmarkArmResult(
         arm="global-ancestry",
         arm_id="Arm C",
@@ -1350,7 +1361,7 @@ def _evaluate_global_ancestry_checkpoint(
         n_loci=n_loci,
         duration_seconds=round(time.perf_counter() - t0, 6),
         metrics=gf_dict,
-        baselines={"dosage_linear_probe": dosage_dict},
+        baselines=baselines,
         notes=notes,
     )
 

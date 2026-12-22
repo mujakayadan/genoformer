@@ -1202,12 +1202,14 @@ def _evaluate_prs_from_checkpoint(
                 dtype=torch.bfloat16,
                 enabled=use_bf16,
             ):
-                backbone_out, _, _ = model(
+                backbone_out, dosage_logits, _ = model(
                     states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
                 )
             genome_np = backbone_out.genome_embedding.float().cpu().numpy()
             blocks_np = backbone_out.block_states.float().reshape(end - start, -1).cpu().numpy()
-            emb_chunks.append(np.concatenate([genome_np, blocks_np], axis=1))
+            dosage_probs = torch.softmax(dosage_logits.float(), dim=-1)
+            imputed_dosage_np = (dosage_probs[..., 1] + 2.0 * dosage_probs[..., 2]).cpu().numpy()
+            emb_chunks.append(np.concatenate([genome_np, blocks_np, imputed_dosage_np], axis=1))
 
     embeddings = np.concatenate(emb_chunks, axis=0).astype(np.float64)
     dosages = np.asarray(batch.target_dosage, dtype=np.float64)
