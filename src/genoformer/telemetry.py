@@ -48,6 +48,9 @@ class StepMetrics:
     is_finite: bool
     gpu_utilization_percent: float | None = None
     cross_chip_cosine_similarity: float | None = None
+    phase_loss: float | None = None
+    ancestry_loss: float | None = None
+    embedding_align_loss: float | None = None
     timestamp_ms: int = 0
 
 
@@ -150,6 +153,9 @@ class TrainingTelemetry:
         step_time_s: float,
         gpu_utilization_percent: float | None = None,
         cross_chip_cosine_similarity: float | None = None,
+        phase_loss: float | None = None,
+        ancestry_loss: float | None = None,
+        embedding_align_loss: float | None = None,
     ) -> StepMetrics:
         """Update training metrics, alert states, and emit MLflow JSON telemetry."""
         elapsed = max(step_time_s, 1e-9)
@@ -198,6 +204,11 @@ class TrainingTelemetry:
             is_finite=is_finite,
             gpu_utilization_percent=self._last_gpu_util_percent,
             cross_chip_cosine_similarity=self._last_cross_chip_cosine,
+            phase_loss=None if phase_loss is None else float(phase_loss),
+            ancestry_loss=None if ancestry_loss is None else float(ancestry_loss),
+            embedding_align_loss=(
+                None if embedding_align_loss is None else float(embedding_align_loss)
+            ),
             timestamp_ms=ts_ms,
         )
         self._history.append(metrics)
@@ -233,6 +244,13 @@ class TrainingTelemetry:
                     _sanitize_mlflow_float(metrics.cross_chip_cosine_similarity),
                 )
             )
+        for key, value in (
+            ("phase_loss", metrics.phase_loss),
+            ("ancestry_loss", metrics.ancestry_loss),
+            ("embedding_align_loss", metrics.embedding_align_loss),
+        ):
+            if value is not None:
+                raw_pairs.append((key, _sanitize_mlflow_float(value)))
 
         mlflow_metrics = [
             {

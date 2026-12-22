@@ -21,6 +21,7 @@ class GenoformerModelConfig(BaseModel):
     n_local_layers: int = Field(default=6, ge=1)
     n_global_layers: int = Field(default=2, ge=0)
     window_size: int = Field(default=512, ge=1)
+    block_size: int | None = Field(default=None, ge=1)
     dropout: float = Field(default=0.1, ge=0.0, lt=1.0)
     attention_dropout: float = Field(default=0.1, ge=0.0, lt=1.0)
     mlp_ratio: float = Field(default=4.0, gt=0.0)
