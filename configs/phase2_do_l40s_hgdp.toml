@@ -33,6 +33,7 @@ n_heads = 16
 n_local_layers = 12
 n_global_layers = 4
 window_size = 1024
+block_size = 128
 dropout = 0.1
 attention_dropout = 0.1
 n_ancestry_pops = 7
@@ -53,12 +54,12 @@ compile_model = true
 
 [loss]
 mlm_weight = 1.0
-contrastive_weight = 1.0
-contrastive_temperature = 0.07
+contrastive_weight = 0.2
+contrastive_temperature = 0.2
 mlm_class_balance = false
 phase_weight = 0.5
 embedding_cosine_weight = 5.0
-ancestry_weight = 2.0
+ancestry_weight = 4.0
 
 [checkpoint]
 save_every_steps = 1000

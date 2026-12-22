@@ -393,7 +393,10 @@ class GenoformerBackbone(nn.Module):
         super().__init__()
         self.config = config
         self._logger = StructuredLogger("genoformer.backbone") if logger is None else logger
-        effective_block_size = config.window_size if block_size is None else block_size
+        resolved_block_size = config.block_size if block_size is None else block_size
+        effective_block_size = (
+            config.window_size if resolved_block_size is None else resolved_block_size
+        )
 
         self.embedding = FactorizedSNPEmbedding(config, logger=self._logger)
         self.local_layers = nn.ModuleList(
