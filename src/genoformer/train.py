@@ -149,6 +149,7 @@ class LossSectionConfig(_StrictConfig):
     mlm_class_balance: bool = False
     phase_weight: float = Field(default=0.0, ge=0.0)
     embedding_cosine_weight: float = Field(default=0.0, ge=0.0)
+    embedding_variance_weight: float = Field(default=0.0, ge=0.0)
     ancestry_weight: float = Field(default=0.0, ge=0.0)
 
 
@@ -393,6 +394,18 @@ def compute_ancestry_loss(
     probs_valid = probs[valid] / row_sums[valid]
     log_probs = nnf.log_softmax(ancestry_logits.float()[valid], dim=-1)
     return -(probs_valid * log_probs).sum(dim=-1).mean()
+
+
+def compute_embedding_variance_loss(
+    embeddings: Tensor,
+    *,
+    target_std: float = 1.0,
+) -> Tensor:
+    """VICReg-style hinge loss keeping per-dimension batch std above target_std."""
+    if embeddings.shape[0] < 2:
+        return embeddings.float().sum() * 0.0
+    std = torch.sqrt(embeddings.float().var(dim=0, unbiased=False) + 1e-4)
+    return nnf.relu(target_std - std).mean()
 
 
 def compute_contrastive_loss(
@@ -709,6 +722,7 @@ class _BatchLosses:
     phase_loss: Tensor
     ancestry_loss: Tensor
     embedding_align_loss: Tensor
+    embedding_variance_loss: Tensor
     cross_chip_cosine: float | None
 
 
@@ -775,6 +789,9 @@ def _compute_batch_losses(
 
         contrastive_loss = torch.zeros((), dtype=torch.float32, device=device)
         embedding_align_loss = torch.zeros((), dtype=torch.float32, device=device)
+        embedding_variance_loss = torch.zeros((), dtype=torch.float32, device=device)
+        if config.loss.embedding_variance_weight > 0.0:
+            embedding_variance_loss = compute_embedding_variance_loss(out_a.genome_embedding)
         cross_chip_cos: float | None = None
         if batch.view_b is not None:
             states_b = torch.as_tensor(batch.view_b.input_states, dtype=torch.long, device=device)
@@ -814,6 +831,11 @@ def _compute_batch_losses(
             )
             if config.loss.embedding_cosine_weight > 0.0:
                 embedding_align_loss = (1.0 - cos_vals).mean()
+            if config.loss.embedding_variance_weight > 0.0:
+                embedding_variance_loss = 0.5 * (
+                    embedding_variance_loss
+                    + compute_embedding_variance_loss(out_b.genome_embedding)
+                )
             cross_chip_cos = float(cos_vals.detach().mean().item())
 
         total_loss = (
@@ -821,6 +843,7 @@ def _compute_batch_losses(
             + config.loss.contrastive_weight * contrastive_loss
             + config.loss.phase_weight * phase_loss
             + config.loss.embedding_cosine_weight * embedding_align_loss
+            + config.loss.embedding_variance_weight * embedding_variance_loss
             + config.loss.ancestry_weight * ancestry_loss
         )
 
@@ -831,6 +854,7 @@ def _compute_batch_losses(
         phase_loss=phase_loss.detach(),
         ancestry_loss=ancestry_loss.detach(),
         embedding_align_loss=embedding_align_loss.detach(),
+        embedding_variance_loss=embedding_variance_loss.detach(),
         cross_chip_cosine=cross_chip_cos,
     )
 
@@ -1003,6 +1027,7 @@ def run_training(
                 accum_phase_val = 0.0
                 accum_anc_val = 0.0
                 accum_align_val = 0.0
+                accum_var_val = 0.0
                 accum_samples = 0
                 accum_tokens = 0
                 cross_chip_cos: float | None = None
@@ -1032,6 +1057,7 @@ def run_training(
                     accum_phase_val += float(batch_losses.phase_loss.item())
                     accum_anc_val += float(batch_losses.ancestry_loss.item())
                     accum_align_val += float(batch_losses.embedding_align_loss.item())
+                    accum_var_val += float(batch_losses.embedding_variance_loss.item())
                     accum_samples += len(batch.sample_ids)
                     accum_tokens += int(batch.view_a.input_states.size)
                     if batch_losses.cross_chip_cosine is not None:
@@ -1046,6 +1072,7 @@ def run_training(
                 mean_phase = accum_phase_val / float(micro_ran)
                 mean_anc = accum_anc_val / float(micro_ran)
                 mean_align = accum_align_val / float(micro_ran)
+                mean_var = accum_var_val / float(micro_ran)
 
                 next_step = step + 1
                 current_lr = compute_cosine_warmup_lr(
@@ -1082,6 +1109,7 @@ def run_training(
                         phase_loss=mean_phase,
                         ancestry_loss=mean_anc,
                         embedding_align_loss=mean_align,
+                        embedding_variance_loss=mean_var,
                     )
                     if consecutive_nan >= config.checkpoint.nan_consecutive_limit:
                         if last_verified_ckpt is None:
@@ -1153,6 +1181,7 @@ def run_training(
                     phase_loss=mean_phase,
                     ancestry_loss=mean_anc,
                     embedding_align_loss=mean_align,
+                    embedding_variance_loss=mean_var,
                 )
 
                 if (

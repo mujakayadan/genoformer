@@ -725,3 +725,17 @@ def test_embedding_cosine_weight_supervises_genome_embedding(tmp_path: Path) -> 
     summary = run_training(cfg_on, model=model)
     assert summary.final_step == 1
     assert summary.final_loss > 0.0
+
+
+def test_compute_embedding_variance_loss_penalizes_collapse() -> None:
+    from genoformer.train import compute_embedding_variance_loss
+
+    collapsed = torch.ones((8, 16), dtype=torch.float32)
+    assert float(compute_embedding_variance_loss(collapsed).item()) > 0.9
+
+    spread = torch.randn((256, 16), dtype=torch.float32, generator=torch.Generator().manual_seed(7))
+    spread = spread / spread.std(dim=0, unbiased=False, keepdim=True)
+    assert float(compute_embedding_variance_loss(spread).item()) < 0.01
+
+    single = torch.ones((1, 16), dtype=torch.float32)
+    assert float(compute_embedding_variance_loss(single).item()) == 0.0
