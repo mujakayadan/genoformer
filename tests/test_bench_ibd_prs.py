@@ -20,6 +20,7 @@ from genoformer.bench.ibd_prs import (
     build_arm_e_latex_rows,
     compute_auroc,
     compute_cosine_similarity,
+    compute_cross_chip_retrieval,
     compute_kinship_f1,
     compute_prs_r2,
     evaluate_cross_chip_ibd,
@@ -98,10 +99,11 @@ def test_latex_export_and_benchmark_runner_integration(tmp_path: Path) -> None:
     assert r"\begin{tabular}" in tex_e
     assert r"\end{tabular}" in tex_e
     assert "Genoformer" in tex_e
-    assert "KING" in tex_e
+    assert "KING-surrogate" in tex_e
+    assert "hap-ibd-surrogate" in tex_e
 
     assert r"\begin{tabular}" in tex_f
-    assert "LDpred2" in tex_f
+    assert "LDpred2-surrogate" in tex_f
     assert "Overall" in tex_f
 
     runner = BenchmarkRunner()
@@ -114,6 +116,8 @@ def test_latex_export_and_benchmark_runner_integration(tmp_path: Path) -> None:
     )
     assert suite.passed is True
     assert len(suite.arms) == 2
+    assert set(suite.arms[0].baselines) == {"KING-surrogate", "hap-ibd-surrogate"}
+    assert set(suite.arms[1].baselines) == {"LDpred2-surrogate", "linear"}
     assert (out_dir / "arm_e_cross_chip_ibd.json").is_file()
     assert (out_dir / "arm_f_prs.json").is_file()
 
@@ -143,6 +147,24 @@ def test_metric_helpers_and_validation() -> None:
     b = np.array([[1.0, 0.0], [2.0, 0.0]], dtype=np.float32)
     cos = compute_cosine_similarity(a, b)
     assert np.allclose(cos, np.array([1.0, 0.0], dtype=np.float32))
+
+    eye = np.eye(6, dtype=np.float32)
+    top1_perfect, top5_perfect = compute_cross_chip_retrieval(eye, eye, top_k=5)
+    assert top1_perfect == pytest.approx(1.0)
+    assert top5_perfect == pytest.approx(1.0)
+
+    collapsed = np.ones((6, 4), dtype=np.float32)
+    top1_collapsed, top5_collapsed = compute_cross_chip_retrieval(collapsed, collapsed, top_k=5)
+    assert top1_collapsed == pytest.approx(0.0)
+    assert top5_collapsed == pytest.approx(0.0)
+
+    swapped = eye[[1, 0, 2, 3, 4, 5]]
+    top1_swapped, top5_swapped = compute_cross_chip_retrieval(eye, swapped, top_k=5)
+    assert top1_swapped == pytest.approx(4.0 / 6.0)
+    assert top5_swapped == pytest.approx(4.0 / 6.0)
+
+    with pytest.raises(ValueError, match="top_k must be >= 1"):
+        compute_cross_chip_retrieval(eye, eye, top_k=0)
 
     macro_f1, per_class = compute_kinship_f1(
         ["sibling", "unrelated"],
@@ -240,6 +262,7 @@ def test_checkpoint_and_zarr_cohort_arm_e_end_to_end(
 
     cohort_dir = _write_synthetic_zarr_cohort(tmp_path / "val_cohort", n_samples=4, n_loci=32)
     out_dir = tmp_path / "out"
+    latex_dir = tmp_path / "latex_e"
 
     runner = BenchmarkRunner()
     register_ibd_prs_arms(runner)
@@ -250,6 +273,7 @@ def test_checkpoint_and_zarr_cohort_arm_e_end_to_end(
         n_samples=4,
         n_loci=32,
         output_dir=out_dir,
+        latex_dir=latex_dir,
     )
     result = runner.run_arm("cross-chip-ibd", ctx)
 
@@ -262,7 +286,24 @@ def test_checkpoint_and_zarr_cohort_arm_e_end_to_end(
     assert -1.0 <= result.metrics["p05_cosine_similarity"] <= 1.0
     assert result.metrics["min_cosine_similarity"] <= result.metrics["p05_cosine_similarity"]
     assert result.metrics["p05_cosine_similarity"] <= result.metrics["mean_cosine_similarity"]
+    assert 0.0 <= result.metrics["cross_chip_top1_retrieval"] <= 1.0
+    assert 0.0 <= result.metrics["cross_chip_top5_retrieval"] <= 1.0
+    assert (
+        result.metrics["cross_chip_top1_retrieval"] <= result.metrics["cross_chip_top5_retrieval"]
+    )
+    assert "genoformer_kinship_f1" not in result.metrics
+    assert "genoformer_distant_f1" not in result.metrics
+    assert "p95_ann_query_ms" not in result.metrics
+    assert result.baselines == {}
+    assert result.stratified_metrics == {}
+    assert "mode=checkpoint_cross_chip_retrieval" in result.notes
+    assert "synthetic_pedigree_ibd=omitted_in_checkpoint_mode" in result.notes
     assert (out_dir / "arm_e_cross_chip_ibd.json").is_file()
+    tex_e = (latex_dir / "arm_e_cross_chip_ibd.tex").read_text(encoding="utf-8")
+    assert "Top-1 Retrieval" in tex_e
+    assert "Top-5 Retrieval" in tex_e
+    assert "KING" not in tex_e
+    assert "Macro F1" not in tex_e
 
     capsys.readouterr()
     cli_out = tmp_path / "cli_out"
@@ -350,11 +391,14 @@ def test_checkpoint_and_zarr_cohort_arm_f_end_to_end(
     assert 0.0 <= result_a.metrics["overall_genoformer_r2"] <= 1.0
     assert "non_eur_auroc_delta_vs_ldpred2" in result_a.metrics
     assert "non_eur_r2_delta_vs_ldpred2" in result_a.metrics
-    assert "LDpred2" in result_a.baselines
+    assert "LDpred2-surrogate" in result_a.baselines
+    assert "LDpred2" not in result_a.baselines
     assert "linear" in result_a.baselines
     assert any(note.startswith("probe_split=train:") for note in result_a.notes)
+    assert "trait_source=synthetic_epistatic_from_dosage" in result_a.notes
     assert (out_dir / "arm_f_prs.json").is_file()
     assert (latex_dir / "arm_f_prs.tex").is_file()
+    assert "LDpred2-surrogate" in (latex_dir / "arm_f_prs.tex").read_text(encoding="utf-8")
 
     capsys.readouterr()
     cli_out = tmp_path / "cli_out_prs"

@@ -739,3 +739,141 @@ def test_compute_embedding_variance_loss_penalizes_collapse() -> None:
 
     single = torch.ones((1, 16), dtype=torch.float32)
     assert float(compute_embedding_variance_loss(single).item()) == 0.0
+
+
+def test_resume_restores_adamw_optimizer_state_and_matches_uninterrupted_training(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resuming from a checkpoint restores AdamW state and matches uninterrupted training."""
+    from genoformer.data.loader import ChipMaskCollator, CollatedBatch
+
+    cohort_dir = _make_synthetic_chr22_cohort(
+        tmp_path / "chr22_resume_opt",
+        samples=8,
+        loci=24,
+        shard_size=8,
+        seed=17,
+    )
+
+    cached_batch: list[CollatedBatch] = []
+    orig_call = ChipMaskCollator.__call__
+
+    def _fixed_batch_call(self: ChipMaskCollator, samples: list[Any]) -> CollatedBatch:
+        if not cached_batch:
+            cached_batch.append(orig_call(self, samples))
+        return cached_batch[0]
+
+    monkeypatch.setattr(ChipMaskCollator, "__call__", _fixed_batch_call)
+
+    uninterrupted_dir = tmp_path / "run_uninterrupted"
+    uninterrupted_cfg = _build_smoke_config(
+        cohort_dir,
+        uninterrupted_dir,
+        max_steps=4,
+        save_every_steps=2,
+        batch_size=8,
+        learning_rate=5e-3,
+        loci_window=24,
+        mlm_mask_ratio_max=0.50,
+        precision="fp32",
+    )
+
+    torch.manual_seed(123)
+    uninterrupted_model = Phase1PretrainModel(uninterrupted_cfg.model)
+    uninterrupted_telemetry = TrainingTelemetry(
+        run_name=uninterrupted_cfg.run.name,
+        experiment_name=uninterrupted_cfg.run.experiment_name,
+        log_every_steps=1,
+        run_log_path=uninterrupted_dir / "mlflow_run.jsonl",
+        prometheus_path=uninterrupted_dir / "metrics.prom",
+    )
+    uninterrupted_summary = run_training(
+        uninterrupted_cfg,
+        model=uninterrupted_model,
+        telemetry=uninterrupted_telemetry,
+    )
+    assert uninterrupted_summary.final_step == 4
+
+    ckpt_step2 = uninterrupted_dir / "checkpoints" / "step_00000002"
+    assert (ckpt_step2 / "optimizer" / "model.safetensors").is_file()
+
+    # Spy on AdamW to verify optimizer.state is populated before the first resumed step executes.
+    pre_step_states: list[dict[str, Tensor]] = []
+    orig_adamw = torch.optim.AdamW
+
+    class _SpyAdamW(orig_adamw):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._captured_pre_step = False
+
+        def zero_grad(self, set_to_none: bool = True) -> None:
+            if not self._captured_pre_step:
+                self._captured_pre_step = True
+                for state in self.state.values():
+                    if isinstance(state, dict):
+                        pre_step_states.append(
+                            {
+                                k: v.detach().cpu().clone()
+                                for k, v in state.items()
+                                if isinstance(v, Tensor)
+                            }
+                        )
+            super().zero_grad(set_to_none=set_to_none)
+
+    monkeypatch.setattr(torch.optim, "AdamW", _SpyAdamW)
+
+    resumed_dir = tmp_path / "run_resumed"
+    resumed_cfg = _build_smoke_config(
+        cohort_dir,
+        resumed_dir,
+        max_steps=4,
+        save_every_steps=2,
+        batch_size=8,
+        learning_rate=5e-3,
+        loci_window=24,
+        mlm_mask_ratio_max=0.50,
+        precision="fp32",
+        resume_from=str(ckpt_step2),
+    )
+
+    torch.manual_seed(999)
+    resumed_model = Phase1PretrainModel(resumed_cfg.model)
+    resumed_telemetry = TrainingTelemetry(
+        run_name=resumed_cfg.run.name,
+        experiment_name=resumed_cfg.run.experiment_name,
+        log_every_steps=1,
+        run_log_path=resumed_dir / "mlflow_run.jsonl",
+        prometheus_path=resumed_dir / "metrics.prom",
+    )
+    resumed_summary = run_training(
+        resumed_cfg,
+        model=resumed_model,
+        telemetry=resumed_telemetry,
+    )
+    assert resumed_summary.final_step == 4
+
+    # AdamW state must be non-empty and restored at step=2 before the first resumed step.
+    assert len(pre_step_states) > 0
+    assert all("step" in s and "exp_avg" in s and "exp_avg_sq" in s for s in pre_step_states)
+    assert all(float(s["step"].item()) == pytest.approx(2.0) for s in pre_step_states)
+    assert any(float(s["exp_avg"].abs().sum().item()) > 0.0 for s in pre_step_states)
+
+    # Resumed steps 3 and 4 must match uninterrupted steps 3 and 4 in both loss and weights.
+    uninterrupted_by_step = {m.step: m.loss for m in uninterrupted_telemetry.history}
+    resumed_by_step = {m.step: m.loss for m in resumed_telemetry.history}
+    assert set(resumed_by_step.keys()) == {3, 4}
+    assert resumed_by_step[3] == pytest.approx(uninterrupted_by_step[3], rel=1e-5, abs=1e-6)
+    assert resumed_by_step[4] == pytest.approx(uninterrupted_by_step[4], rel=1e-5, abs=1e-6)
+
+    for (name, p_unint), (_, p_resumed) in zip(
+        uninterrupted_model.named_parameters(),
+        resumed_model.named_parameters(),
+        strict=True,
+    ):
+        assert torch.allclose(
+            p_resumed.detach().cpu(),
+            p_unint.detach().cpu(),
+            atol=1e-6,
+            rtol=1e-5,
+        ), f"Parameter mismatch after resumed training: {name}"
