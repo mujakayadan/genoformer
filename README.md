@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Python-%3E%3D3.13-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python >= 3.13" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-FE428E?style=for-the-badge" alt="Apache-2.0 License" />
   <img src="https://img.shields.io/github/actions/workflow/status/mujakayadan/genoformer/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white" alt="CI Status" />
-  <img src="https://img.shields.io/badge/Attention-O(L%C2%B7w)-30A2FF?style=for-the-badge" alt="Linear O(L*w) Attention" />
+  <img src="https://img.shields.io/badge/Attention-O(L%C2%B7w%20%2B%20(L%2Fb)%5E2)-30A2FF?style=for-the-badge" alt="Hierarchical O(L*w + (L/b)^2) Attention" />
   <img src="https://img.shields.io/badge/Checkpoints-safetensors-1A1B27?style=for-the-badge" alt="safetensors Checkpoints" />
 </p>
 
@@ -44,7 +44,7 @@ Consumer DNA files from 23andMe, AncestryDNA, and FamilyTreeDNA only share about
   <tr>
     <td width="50%" valign="top">
       <h3>Hierarchical LD-window backbone</h3>
-      <p>Combines local <code>O(L * w)</code> Neighborhood Attention biased by <code>(delta log bp, delta cM)</code> with a chromosome-arm aggregator for genome-wide context.</p>
+      <p>Combines Stage 1 local <code>O(L·w)</code> Neighborhood Attention biased by <code>(delta log bp, delta cM)</code> with Stage 2 global <code>O((L/b)^2)</code> self-attention over <code>L/b</code> pooled LD blocks, yielding overall <code>O(L·w + (L/b)^2)</code> complexity.</p>
       <p><code>src/genoformer/model/</code></p>
     </td>
     <td width="50%" valign="top">
@@ -82,10 +82,26 @@ flowchart LR
 
 Requires [uv](https://docs.astral.sh/uv/) and Python 3.13+.
 
-```shell
-# Install core + PyTorch training/inference dependencies
-uv sync --locked --extra train
+### 1. Self-contained local verification
 
+Run the test suite and a synthetic benchmark smoke test directly from a fresh checkout (no external data, pre-trained checkpoint, or `.gmf` manifest required):
+
+```shell
+# Install core + PyTorch training/inference dependencies and run tests
+uv sync --locked --extra train && uv run pytest -q
+
+# Validate the benchmark CLI without external artifacts
+uv run genoformer bench --checkpoint synthetic --arm all --dry-run
+
+# Run a fast synthetic imputation smoke test
+uv run genoformer bench --checkpoint synthetic --arm imputation --n-samples 32 --n-loci 64
+```
+
+### 2. Bring-your-own-files inference
+
+> **Note:** No pre-trained checkpoint or `.gmf` canonical manifest is committed in git. Supply your own trained checkpoint directory, canonical manifest (`.gmf` or Parquet), and DTC/VCF input files for the commands below.
+
+```shell
 # Tokenize a DTC file or VCF onto a canonical manifest
 uv run genoformer tokenize --input ~/data/sample_23andme.txt --output ~/data/sample.zarr --manifest ~/data/panel.gmf
 

@@ -21,11 +21,11 @@ where $c_i$ is chromosome identity, $\tilde{p}_i \in [0,1]$ is normalized physic
 \end{equation}
 Distinguishing \texttt{[UNPROBED]} (loci absent from a specific vendor array such as 23andMe v5 vs.\ AncestryDNA v2) from \texttt{[MASK]} (held-out self-supervised targets) allows the encoder to handle heterogeneous chip masks natively without pre-imputation.
 
-\subsection{Hierarchical $O(L)$ Backbone with Recombination-Aware Bias}
-Because $L \in [4\times 10^5, 6\times 10^6]$ exceeds quadratic attention limits, Genoformer partitions computation into two stages (Figure~\ref{fig:arch}):
+\subsection{Hierarchical $O(Lw + (L/b)^2)$ Backbone with Recombination-Aware Bias}
+Because $L \in [4\times 10^5, 6\times 10^6]$ exceeds full-sequence $O(L^2)$ attention limits, Genoformer partitions computation into two stages with combined $O(Lw + (L/b)^2)$ attention complexity (Figure~\ref{fig:arch}):
 \begin{enumerate}
-  \item \textbf{Stage 1 (Local LD-Window Encoder):} Sliding-window Neighborhood Attention with window $w \in [512, 1024]$ SNPs achieves $O(L \cdot w)$ memory complexity~\cite{dibaeinia2025prsformer}. Each attention logit between loci $i,j$ is modulated by a learned continuous bias $B(\log(1 + |p_i - p_j|),\, |g_i - g_j|)$ so attention decays naturally across recombination hotspots rather than assuming uniform token spacing~\cite{zong2026popformer}.
-  \item \textbf{Stage 2 (Chromosome-Arm Aggregator):} Each LD block emits a pooled summary token $\mathbf{z}_b = \text{Pool}([\text{CLS}_{\text{block}}, \mathbf{h}_{b}])$ ($B \approx 1024$ blocks genome-wide), enabling tractable $O(B^2)$ global self-attention for genome-wide admixture proportions and multi-genic epistasis.
+  \item \textbf{Stage 1 (Local LD-Window Encoder):} Sliding-window Neighborhood Attention with window $w \in [512, 1024]$ SNPs achieves linear-in-$L$ $O(Lw)$ time and memory complexity~\cite{dibaeinia2025prsformer}. Each attention logit between loci $i,j$ is modulated by a learned continuous bias $B(\log(1 + |p_i - p_j|),\, |g_i - g_j|)$ so attention decays naturally across recombination hotspots rather than assuming uniform token spacing~\cite{zong2026popformer}.
+  \item \textbf{Stage 2 (Chromosome-Arm Aggregator):} Each LD block of size $b$ emits a pooled summary token $\mathbf{z}_k = \text{Pool}([\text{CLS}_{\text{block}}, \mathbf{h}_{k}])$ across $B = L/b$ blocks ($B \approx 1024$ genome-wide), applying quadratic $O((L/b)^2)$ global self-attention for genome-wide admixture proportions and multi-genic epistasis.
 \end{enumerate}
 
 \subsection{Multi-Task Heads and Bi-Encoder IBD Search}

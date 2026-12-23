@@ -982,6 +982,15 @@ def run_training(
         if config.training.activation_checkpointing:
             _apply_activation_checkpointing(raw_model)
 
+        wrapped_model = _wrap_distributed_model(raw_model, config, ctx, log)
+        if config.training.compile_model and ctx.device.type == "cuda":
+            wrapped_model = cast(nn.Module, torch.compile(wrapped_model))
+        optimizer = torch.optim.AdamW(
+            wrapped_model.parameters(),
+            lr=config.training.learning_rate,
+            weight_decay=config.training.weight_decay,
+        )
+
         step = 0
         epoch = 0
         lr_scale = 1.0
@@ -991,20 +1000,11 @@ def run_training(
             step, epoch, lr_scale = _load_training_checkpoint(
                 ckpt_dir=resume_target,
                 model=raw_model,
-                optimizer=None,
+                optimizer=(None if config.training.distributed_strategy == "fsdp" else optimizer),
                 device=ctx.device,
                 logger=log,
             )
             last_verified_ckpt = resume_target
-
-        wrapped_model = _wrap_distributed_model(raw_model, config, ctx, log)
-        if config.training.compile_model and ctx.device.type == "cuda":
-            wrapped_model = cast(nn.Module, torch.compile(wrapped_model))
-        optimizer = torch.optim.AdamW(
-            wrapped_model.parameters(),
-            lr=config.training.learning_rate,
-            weight_decay=config.training.weight_decay,
-        )
 
         autocast_enabled = config.training.precision == "bf16"
         initial_loss: float | None = None
@@ -1124,7 +1124,11 @@ def run_training(
                         restored_step, restored_epoch, _ = _load_training_checkpoint(
                             ckpt_dir=last_verified_ckpt,
                             model=raw_model,
-                            optimizer=optimizer,
+                            optimizer=(
+                                None
+                                if config.training.distributed_strategy == "fsdp"
+                                else optimizer
+                            ),
                             device=ctx.device,
                             logger=log,
                         )
