@@ -174,6 +174,45 @@ def compute_cosine_similarity(
     return np.asarray(cosines, dtype=np.float32)
 
 
+def compute_cross_chip_retrieval(
+    embeddings_a: NDArray[np.float32],
+    embeddings_b: NDArray[np.float32],
+    *,
+    top_k: int = 5,
+) -> tuple[float, float]:
+    """Compute cross-chip self-retrieval Top-1 and Top-k accuracy (view_a -> view_b)."""
+    if top_k < 1:
+        raise ValueError(f"top_k must be >= 1, got {top_k}")
+    arr_a = np.asarray(embeddings_a, dtype=np.float32)
+    arr_b = np.asarray(embeddings_b, dtype=np.float32)
+    if arr_a.ndim != 2 or arr_b.ndim != 2:
+        raise ValueError(
+            f"Expected 2D embedding matrices, got shapes {arr_a.shape} and {arr_b.shape}"
+        )
+    if arr_a.shape != arr_b.shape or arr_a.shape[0] == 0 or arr_a.shape[1] == 0:
+        raise ValueError(
+            f"Embedding matrices must have matching non-empty shape, got {arr_a.shape} and {arr_b.shape}"
+        )
+    if not (np.all(np.isfinite(arr_a)) and np.all(np.isfinite(arr_b))):
+        raise ValueError("Embeddings must contain only finite values")
+
+    norms_a = np.linalg.norm(arr_a, axis=1, keepdims=True)
+    norms_b = np.linalg.norm(arr_b, axis=1, keepdims=True)
+    if np.any(norms_a <= 1e-12) or np.any(norms_b <= 1e-12):
+        raise ValueError("Embeddings must have non-zero L2 norm")
+
+    unit_a = arr_a / norms_a
+    unit_b = arr_b / norms_b
+    sim_matrix = unit_a @ unit_b.T
+    self_sim = np.diag(sim_matrix)[:, None]
+    # Pessimistic 1-based rank so collapsed identical embeddings do not score 1.0 Top-1.
+    ranks = np.sum(sim_matrix >= self_sim, axis=1)
+    top1 = float(np.mean(ranks <= 1))
+    effective_k = min(top_k, arr_a.shape[0])
+    topk = float(np.mean(ranks <= effective_k))
+    return top1, topk
+
+
 def compute_kinship_f1(
     y_true: Sequence[KinshipDegree],
     y_pred: Sequence[KinshipDegree],
@@ -866,22 +905,32 @@ _ARM_E_HIGHER_IS_BETTER: dict[str, bool] = {
     "Macro F1": True,
     "Distant F1": True,
 }
+_ARM_E_CHECKPOINT_HEADERS: dict[str, str] = {
+    "Cosine Sim": r"Cosine Sim ($\uparrow$)",
+    "Top-1 Retrieval": r"Top-1 Retrieval ($\uparrow$)",
+    "Top-5 Retrieval": r"Top-5 Retrieval ($\uparrow$)",
+}
+_ARM_E_CHECKPOINT_HIGHER_IS_BETTER: dict[str, bool] = {
+    "Cosine Sim": True,
+    "Top-1 Retrieval": True,
+    "Top-5 Retrieval": True,
+}
 _ARM_F_HEADERS: dict[str, str] = {
     "GF AUROC": r"GF AUROC ($\uparrow$)",
-    "LDpred2 AUROC": r"LDpred2 AUROC ($\uparrow$)",
+    "LDpred2-surrogate AUROC": r"LDpred2-surrogate AUROC ($\uparrow$)",
     "Linear AUROC": r"Linear AUROC ($\uparrow$)",
     "GF R2": r"GF $R^2$ ($\uparrow$)",
-    "LDpred2 R2": r"LDpred2 $R^2$ ($\uparrow$)",
+    "LDpred2-surrogate R2": r"LDpred2-surrogate $R^2$ ($\uparrow$)",
     "Linear R2": r"Linear $R^2$ ($\uparrow$)",
 }
 _ARM_F_BOLD_GROUPS: tuple[tuple[str, ...], ...] = (
-    ("GF AUROC", "LDpred2 AUROC", "Linear AUROC"),
-    ("GF R2", "LDpred2 R2", "Linear R2"),
+    ("GF AUROC", "LDpred2-surrogate AUROC", "Linear AUROC"),
+    ("GF R2", "LDpred2-surrogate R2", "Linear R2"),
 )
 
 
 def build_arm_e_latex_rows(result: ArmECrossChipIBDResult) -> list[dict[str, object]]:
-    """Build tabular rows for Challenge Arm E LaTeX export."""
+    """Build tabular rows for Challenge Arm E synthetic pedigree LaTeX export."""
     return [
         {
             "Method": "Genoformer",
@@ -890,16 +939,33 @@ def build_arm_e_latex_rows(result: ArmECrossChipIBDResult) -> list[dict[str, obj
             "Distant F1": round(result.genoformer_distant_f1, 4),
         },
         {
-            "Method": "KING",
+            "Method": "KING-surrogate",
             "Cosine Sim": "--",
             "Macro F1": round(result.king_kinship_f1, 4),
             "Distant F1": round(result.king_distant_f1, 4),
         },
         {
-            "Method": "hap-ibd",
+            "Method": "hap-ibd-surrogate",
             "Cosine Sim": "--",
             "Macro F1": round(result.hap_ibd_kinship_f1, 4),
             "Distant F1": "--",
+        },
+    ]
+
+
+def build_arm_e_checkpoint_latex_rows(
+    *,
+    mean_cosine_similarity: float,
+    top1_retrieval: float,
+    top5_retrieval: float,
+) -> list[dict[str, object]]:
+    """Build tabular rows for Challenge Arm E checkpoint cross-chip LaTeX export."""
+    return [
+        {
+            "Method": "Genoformer",
+            "Cosine Sim": round(mean_cosine_similarity, 4),
+            "Top-1 Retrieval": round(top1_retrieval, 4),
+            "Top-5 Retrieval": round(top5_retrieval, 4),
         },
     ]
 
@@ -910,10 +976,10 @@ def build_arm_f_latex_rows(result: ArmFPRSResult) -> list[dict[str, object]]:
         {
             "Ancestry": item.ancestry,
             "GF AUROC": round(item.genoformer_auroc, 4),
-            "LDpred2 AUROC": round(item.ldpred2_auroc, 4),
+            "LDpred2-surrogate AUROC": round(item.ldpred2_auroc, 4),
             "Linear AUROC": round(item.linear_auroc, 4),
             "GF R2": round(item.genoformer_r2, 4),
-            "LDpred2 R2": round(item.ldpred2_r2, 4),
+            "LDpred2-surrogate R2": round(item.ldpred2_r2, 4),
             "Linear R2": round(item.linear_r2, 4),
         }
         for item in result.per_ancestry
@@ -922,10 +988,10 @@ def build_arm_f_latex_rows(result: ArmFPRSResult) -> list[dict[str, object]]:
         {
             "Ancestry": "Overall",
             "GF AUROC": round(result.overall_genoformer_auroc, 4),
-            "LDpred2 AUROC": round(result.overall_ldpred2_auroc, 4),
+            "LDpred2-surrogate AUROC": round(result.overall_ldpred2_auroc, 4),
             "Linear AUROC": round(result.overall_linear_auroc, 4),
             "GF R2": round(result.overall_genoformer_r2, 4),
-            "LDpred2 R2": round(result.overall_ldpred2_r2, 4),
+            "LDpred2-surrogate R2": round(result.overall_ldpred2_r2, 4),
             "Linear R2": round(result.overall_linear_r2, 4),
         }
     )
@@ -1014,14 +1080,83 @@ def evaluate_cross_chip_ibd_arm(context: BenchmarkContext) -> BenchmarkArmResult
     t0 = time.perf_counter()
     if context.checkpoint_path is not None and context.cohort_dir is not None:
         emb_a, emb_b, n_loci = _encode_cross_chip_views_from_checkpoint(context)
-        res = evaluate_cross_chip_ibd(
+        cosines = compute_cosine_similarity(emb_a, emb_b)
+        mean_cos = float(np.mean(cosines))
+        min_cos = float(np.min(cosines))
+        p05_cos = float(np.percentile(cosines, 5.0))
+        gate_passed = mean_cos >= CROSS_CHIP_GATE_THRESHOLD
+        top1_retrieval, top5_retrieval = compute_cross_chip_retrieval(emb_a, emb_b, top_k=5)
+
+        if not gate_passed:
+            _LOGGER.error(
+                "Cross-chip cosine similarity gate failed",
+                mean_cosine_similarity=round(mean_cos, 6),
+                gate_threshold=CROSS_CHIP_GATE_THRESHOLD,
+            )
+        else:
+            _LOGGER.info(
+                "Cross-chip cosine similarity gate passed",
+                mean_cosine_similarity=round(mean_cos, 6),
+                target_cosine=CROSS_CHIP_TARGET_COSINE,
+            )
+
+        elapsed = round(time.perf_counter() - t0, 6)
+        if context.latex_dir is not None:
+            export_latex_table(
+                build_arm_e_checkpoint_latex_rows(
+                    mean_cosine_similarity=mean_cos,
+                    top1_retrieval=top1_retrieval,
+                    top5_retrieval=top5_retrieval,
+                ),
+                caption="Challenge Arm E: Checkpoint Cross-Chip Consistency and Self-Retrieval.",
+                label="tab:arm_e_cross_chip_ibd",
+                path=context.latex_dir / "arm_e_cross_chip_ibd.tex",
+                headers=_ARM_E_CHECKPOINT_HEADERS,
+                higher_is_better=_ARM_E_CHECKPOINT_HIGHER_IS_BETTER,
+                allowed_root=context.latex_dir,
+            )
+
+        notes = [
+            f"checkpoint={context.checkpoint_path}",
+            f"cohort_dir={context.cohort_dir}",
+            "mode=checkpoint_cross_chip_retrieval",
+            "synthetic_pedigree_ibd=omitted_in_checkpoint_mode",
+        ]
+        if not gate_passed:
+            notes.append("Cross-chip cosine similarity gate (< 0.95) failed.")
+
+        arm_result = BenchmarkArmResult(
+            arm="cross-chip-ibd",
+            arm_id="Arm E",
+            passed=gate_passed,
             seed=context.seed,
-            embeddings_23andme_v5=emb_a,
-            embeddings_ancestrydna_v2=emb_b,
+            n_samples=int(emb_a.shape[0]),
+            n_loci=n_loci,
+            duration_seconds=elapsed,
+            metrics={
+                "mean_cosine_similarity": mean_cos,
+                "min_cosine_similarity": min_cos,
+                "p05_cosine_similarity": p05_cos,
+                "gate_threshold": CROSS_CHIP_GATE_THRESHOLD,
+                "target_cosine_similarity": CROSS_CHIP_TARGET_COSINE,
+                "gate_passed": 1.0 if gate_passed else 0.0,
+                "cross_chip_top1_retrieval": top1_retrieval,
+                "cross_chip_top5_retrieval": top5_retrieval,
+            },
+            baselines={},
+            stratified_metrics={},
+            notes=notes,
         )
-    else:
-        n_loci = context.n_loci
-        res = evaluate_cross_chip_ibd(seed=context.seed)
+        if context.output_dir is not None:
+            export_json_report(
+                arm_result,
+                context.output_dir / "arm_e_cross_chip_ibd.json",
+                allowed_root=context.output_dir,
+            )
+        return arm_result
+
+    n_loci = context.n_loci
+    res = evaluate_cross_chip_ibd(seed=context.seed)
     elapsed = round(time.perf_counter() - t0, 6)
 
     if context.latex_dir is not None:
@@ -1055,11 +1190,11 @@ def evaluate_cross_chip_ibd_arm(context: BenchmarkContext) -> BenchmarkArmResult
             "p95_ann_query_ms": res.p95_ann_query_ms,
         },
         baselines={
-            "KING": {
+            "KING-surrogate": {
                 "kinship_f1": res.king_kinship_f1,
                 "distant_f1": res.king_distant_f1,
             },
-            "hap-ibd": {
+            "hap-ibd-surrogate": {
                 "kinship_f1": res.hap_ibd_kinship_f1,
             },
         },
@@ -1298,6 +1433,7 @@ def _evaluate_prs_from_checkpoint(
         f"device={device}",
         f"dtype={'bfloat16' if use_bf16 else 'float32'}",
         f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+        "trait_source=synthetic_epistatic_from_dosage",
     ]
 
     result = ArmFPRSResult(
@@ -1366,7 +1502,7 @@ def evaluate_prs_arm(context: BenchmarkContext) -> BenchmarkArmResult:
             "non_eur_r2_delta_vs_ldpred2": res.non_eur_r2_delta_vs_ldpred2,
         },
         baselines={
-            "LDpred2": {
+            "LDpred2-surrogate": {
                 "auroc": res.overall_ldpred2_auroc,
                 "r2": res.overall_ldpred2_r2,
             },
