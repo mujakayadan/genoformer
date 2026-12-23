@@ -51,6 +51,7 @@ class StepMetrics:
     phase_loss: float | None = None
     ancestry_loss: float | None = None
     embedding_align_loss: float | None = None
+    embedding_variance_loss: float | None = None
     timestamp_ms: int = 0
 
 
@@ -156,6 +157,7 @@ class TrainingTelemetry:
         phase_loss: float | None = None,
         ancestry_loss: float | None = None,
         embedding_align_loss: float | None = None,
+        embedding_variance_loss: float | None = None,
     ) -> StepMetrics:
         """Update training metrics, alert states, and emit MLflow JSON telemetry."""
         elapsed = max(step_time_s, 1e-9)
@@ -209,6 +211,9 @@ class TrainingTelemetry:
             embedding_align_loss=(
                 None if embedding_align_loss is None else float(embedding_align_loss)
             ),
+            embedding_variance_loss=(
+                None if embedding_variance_loss is None else float(embedding_variance_loss)
+            ),
             timestamp_ms=ts_ms,
         )
         self._history.append(metrics)
@@ -248,6 +253,7 @@ class TrainingTelemetry:
             ("phase_loss", metrics.phase_loss),
             ("ancestry_loss", metrics.ancestry_loss),
             ("embedding_align_loss", metrics.embedding_align_loss),
+            ("embedding_variance_loss", metrics.embedding_variance_loss),
         ):
             if value is not None:
                 raw_pairs.append((key, _sanitize_mlflow_float(value)))
