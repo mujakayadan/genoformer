@@ -379,6 +379,25 @@ Complete the `v0.9` anti-collapse training curve through `10,000+` steps (and op
 - [x] `v0.9` (`step_00010000`) Challenge Arms A–F metrics (including real Arm E Top-1/Top-5 cross-chip retrieval) are recorded in `paper/`.
 - [ ] `paper/main.pdf` compiles cleanly and Zenodo DOI archive is updated for the submission snapshot (`paper/main.pdf` compiled for `v0.9.0-draft`; Zenodo archival pending `v1.0.0`).
 
+### T-022 Decouple identity vs. ancestry embeddings and scale v1.0.0 pretraining
+
+- **Milestone:** M4
+- **Depends on:** T-019, T-020, T-021
+- **Traces:** FR-03, FR-05, FR-06
+- **Estimate:** 5d
+
+Address the two structural bottlenecks diagnosed by the `v0.9` real external baselines (`Beagle 5.5`, `ADMIXTURE 1.4.0`, `KING 2.3.2`) and `T-020` multi-window pooling before spending additional GPU compute:
+
+- **Decoupled representation subspaces**: Split `genome_embedding` into an **individual-identity subspace** (Arm E cross-chip contrastive + VICReg) and a **population-ancestry subspace** (Arm C allele-frequency / Dirichlet supervision) so individual separation stops fighting super-population clustering.
+- **Data diversity & full-autosome scaling (`chr1–22`)**: Scale pretraining beyond `3,478` `chr20–22` samples to `100k–1M` coalescent-simulated genomes (`msprime` / `stdpopsim`) paired with all 22 real autosomes under multi-GPU FSDP (`configs/phase2_fsdp.toml`).
+- **Reference-panel retrieval for Arms A/B**: Evaluate retrieval-augmented haplotype context (nearest-neighbor reference haplotypes alongside masked target windows) to narrow the imputation and phasing gap against reference-backed HMMs (`Beagle 5.5`).
+- **Compute strategy**: Pursue research compute credits/grants (NSF ACCESS, NAIRR, cloud/NVIDIA academic credits) for `v1.0.0` multi-GPU training rather than out-of-pocket runs on small single-chromosome subsets.
+
+**Acceptance criteria**
+
+- [ ] Decoupled identity and ancestry heads close the Arm C gap toward `ADMIXTURE 1.4.0` (`0.7344` Acc / `0.1040` $L_1$) without regressing Arm E cross-chip invariance or Top-5 retrieval.
+- [ ] Full-autosome (`chr1–22`) + coalescent-scaled training (and/or reference-augmented imputation/phasing) materially improves Arm A $R^2$ and Arm B SER over the `v0.9` `chr20–22` baseline.
+
 ## Follow-on research (separate project & paper)
 
 **Cross-Species Evolutionary Foundation Model** *(scoped as a new repository and manuscript after Genoformer `v1.0.0` publication)*:
