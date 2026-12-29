@@ -348,8 +348,8 @@ Run actual external genomic tools (Beagle 5.4, SHAPEIT5, ADMIXTURE / Neural ADMI
 
 **Acceptance criteria**
 
-- [ ] Reproducible benchmark script invokes at least 3 external tools (`Beagle 5.4`, `SHAPEIT5`, `ADMIXTURE` or `KING`) on `data/real_hgdp_1kg_chr22_scaled/val`.
-- [ ] Paper tables clearly separate real external baseline results from NumPy surrogates (`LDpred2-surrogate`, `KING-surrogate`, `hap-ibd-surrogate`).
+- [x] Reproducible benchmark script invokes 3 real external tools (`Beagle 5.5`, `ADMIXTURE 1.4.0`, `KING 2.3.2`) on `data/real_hgdp_1kg_chr22_scaled/val` (`scripts/run_external_baselines.py`, `n=256`, `n_ref=500`, `L=4,091`: Beagle 5.5 Arm A $R^2=0.9175$ / Conc. $0.9595$ & Arm B SER $0.0147$ / Flip $0.0035$; ADMIXTURE 1.4.0 Arm C Acc $0.7344$ / L1 $0.1040$; KING 2.3.2 Arm E Top-1/Top-5 $99.6\%$ / Dup F1 $0.9980$).
+- [x] Paper tables clearly separate real external baseline results (`Beagle 5.5`, `ADMIXTURE 1.4.0`, `KING 2.3.2`) from NumPy surrogates (`LDpred2-surrogate`, `KING-surrogate`, `hap-ibd-surrogate`).
 
 ### T-020 Add multi-window and multi-chromosome pooling for Arm C global ancestry
 
@@ -362,8 +362,8 @@ Aggregate `genome_embedding` and `ancestry_head` predictions across multiple til
 
 **Acceptance criteria**
 
-- [ ] Arm C evaluator supports multi-window / multi-chromosome pooling across validation cohorts.
-- [ ] Paper compares single-window vs. multi-window global ancestry accuracy and Dirichlet $L_1$ error.
+- [x] Arm C evaluator supports multi-window / multi-chromosome pooling across validation cohorts (`evaluate_global_ancestry_multi_window` in `src/genoformer/bench/ancestry.py`).
+- [x] Paper compares single-window vs. multi-window global ancestry accuracy and Dirichlet $L_1$ error (`0.3766` single-window vs. `0.3684` pooled across `chr20–22` on `v0.9` `step_00010000`).
 
 ### T-021 Complete 10k–20k step convergence and multi-chromosome ablation table
 
@@ -376,8 +376,8 @@ Complete the `v0.9` anti-collapse training curve through `10,000+` steps (and op
 
 **Acceptance criteria**
 
-- [ ] `v0.9` (`step_00010000+`) Challenge Arms A–F metrics (including real Arm E Top-1/Top-5 cross-chip retrieval) are recorded in `paper/`.
-- [ ] `paper/main.pdf` compiles cleanly and Zenodo DOI archive is updated for the submission snapshot.
+- [x] `v0.9` (`step_00010000`) Challenge Arms A–F metrics (including real Arm E Top-1/Top-5 cross-chip retrieval) are recorded in `paper/`.
+- [ ] `paper/main.pdf` compiles cleanly and Zenodo DOI archive is updated for the submission snapshot (`paper/main.pdf` compiled for `v0.9.0-draft`; Zenodo archival pending `v1.0.0`).
 
 ## Follow-on research (separate project & paper)
 
