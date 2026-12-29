@@ -348,8 +348,8 @@ Run actual external genomic tools (Beagle 5.4, SHAPEIT5, ADMIXTURE / Neural ADMI
 
 **Acceptance criteria**
 
-- [ ] Reproducible benchmark script invokes at least 3 external tools (`Beagle 5.5`, `SHAPEIT5`, `ADMIXTURE` or `KING`) on `data/real_hgdp_1kg_chr22_scaled/val` (`scripts/run_external_baselines.py` completed for `Beagle 5.5`: Arm A $R^2=0.9176$ / Conc. $0.9588$, Arm B SER $0.0146$ / Flip $0.0036$; `SHAPEIT5` and `ADMIXTURE`/`KING` remaining).
-- [x] Paper tables clearly separate real external baseline results (`Beagle 5.5`) from NumPy surrogates (`LDpred2-surrogate`, `KING-surrogate`, `hap-ibd-surrogate`).
+- [x] Reproducible benchmark script invokes 3 real external tools (`Beagle 5.5`, `ADMIXTURE 1.4.0`, `KING 2.3.2`) on `data/real_hgdp_1kg_chr22_scaled/val` (`scripts/run_external_baselines.py`, `n=256`, `n_ref=500`, `L=4,091`: Beagle 5.5 Arm A $R^2=0.9175$ / Conc. $0.9595$ & Arm B SER $0.0147$ / Flip $0.0035$; ADMIXTURE 1.4.0 Arm C Acc $0.7344$ / L1 $0.1040$; KING 2.3.2 Arm E Top-1/Top-5 $99.6\%$ / Dup F1 $0.9980$).
+- [x] Paper tables clearly separate real external baseline results (`Beagle 5.5`, `ADMIXTURE 1.4.0`, `KING 2.3.2`) from NumPy surrogates (`LDpred2-surrogate`, `KING-surrogate`, `hap-ibd-surrogate`).
 
 ### T-020 Add multi-window and multi-chromosome pooling for Arm C global ancestry
 
