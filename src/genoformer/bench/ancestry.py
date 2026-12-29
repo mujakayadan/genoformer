@@ -22,7 +22,9 @@ from genoformer.bench.common import (
     export_json_report,
     export_latex_table,
     load_eval_cohort_batch,
+    load_eval_multi_window_batches,
     load_eval_pretrain_model,
+    select_eval_mini_batch_size,
 )
 from genoformer.logger import StructuredLogger
 from genoformer.model.heads import ancestry_labels_for_count
@@ -1256,7 +1258,7 @@ def _evaluate_global_ancestry_checkpoint(
     if total_samples < 2:
         raise ValueError("Need at least 2 samples in cohort_dir for train/eval linear probe split")
 
-    mini_batch_size = min(16, total_samples)
+    mini_batch_size = select_eval_mini_batch_size(device, total_samples)
     emb_chunks: list[np.ndarray] = []
     head_prob_chunks: list[np.ndarray] = []
     with torch.inference_mode():
@@ -1382,6 +1384,190 @@ def _evaluate_global_ancestry_checkpoint(
         )
 
     log.info("Evaluated Challenge Arm C (checkpoint)", passed=passed, **gf_dict)
+    return result
+
+
+def evaluate_global_ancestry_multi_window(
+    checkpoint_path: Path,
+    cohort_dirs: Sequence[Path],
+    *,
+    max_individuals: int = 128,
+    max_windows_per_chrom: int = 4,
+    max_loci: int = 4096,
+    seed: int = 42,
+    output_dir: Path | None = None,
+    logger: StructuredLogger | None = None,
+) -> BenchmarkArmResult:
+    """Evaluate Arm C by pooling embeddings and ancestry_head logits across windows/chromosomes."""
+    import torch
+
+    log = logger if logger is not None else StructuredLogger("genoformer.bench.arm_c")
+    t0 = time.perf_counter()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+    model = load_eval_pretrain_model(checkpoint_path, device, logger=log)
+    batches = load_eval_multi_window_batches(
+        cohort_dirs,
+        max_individuals=max_individuals,
+        max_windows_per_chrom=max_windows_per_chrom,
+        max_loci=max_loci,
+        seed=seed,
+        logger=log,
+    )
+
+    emb_by_id: dict[str, list[np.ndarray]] = {}
+    logits_by_id: dict[str, list[np.ndarray]] = {}
+    props_by_id: dict[str, np.ndarray] = {}
+    dosage_by_id: dict[str, list[np.ndarray]] = {}
+    ordered_ids: list[str] = []
+    total_windows = 0
+
+    with torch.inference_mode():
+        for batch in batches:
+            n_win = batch.target_dosage.shape[0]
+            total_windows += n_win
+            mini_batch_size = select_eval_mini_batch_size(device, n_win)
+            emb_chunks: list[np.ndarray] = []
+            logit_chunks: list[np.ndarray] = []
+            for start in range(0, n_win, mini_batch_size):
+                end = min(n_win, start + mini_batch_size)
+                states = torch.as_tensor(
+                    batch.view_a.input_states[start:end], dtype=torch.long, device=device
+                )
+                chrom_ids = torch.as_tensor(
+                    batch.chromosomes[start:end], dtype=torch.long, device=device
+                )
+                positions_bp = torch.as_tensor(
+                    batch.positions_bp[start:end], dtype=torch.long, device=device
+                )
+                positions_cm = torch.as_tensor(
+                    batch.positions_cm[start:end], dtype=torch.float32, device=device
+                )
+                ref_alleles = torch.as_tensor(
+                    batch.ref_alleles[start:end], dtype=torch.long, device=device
+                )
+                alt_alleles = torch.as_tensor(
+                    batch.alt_alleles[start:end], dtype=torch.long, device=device
+                )
+                with torch.amp.autocast(
+                    device_type=device.type,
+                    dtype=torch.bfloat16,
+                    enabled=use_bf16,
+                ):
+                    backbone_out, _, _ = model(
+                        states, chrom_ids, positions_bp, positions_cm, ref_alleles, alt_alleles
+                    )
+                    head_logits = model.ancestry_head(backbone_out.genome_embedding)
+                emb_chunks.append(backbone_out.genome_embedding.float().cpu().numpy())
+                logit_chunks.append(head_logits.float().cpu().numpy())
+
+            batch_embs = np.concatenate(emb_chunks, axis=0).astype(np.float64)
+            batch_logits = np.concatenate(logit_chunks, axis=0).astype(np.float64)
+            batch_props = np.asarray(batch.global_ancestry, dtype=np.float64)
+            batch_dosages = np.asarray(batch.target_dosage, dtype=np.float64)
+
+            for idx, sid in enumerate(batch.sample_ids):
+                base_id = sid.rsplit(":w", 1)[0]
+                if base_id not in emb_by_id:
+                    ordered_ids.append(base_id)
+                    emb_by_id[base_id] = []
+                    logits_by_id[base_id] = []
+                    dosage_by_id[base_id] = []
+                    props_by_id[base_id] = batch_props[idx]
+                emb_by_id[base_id].append(batch_embs[idx])
+                logits_by_id[base_id].append(batch_logits[idx])
+                dosage_by_id[base_id].append(batch_dosages[idx])
+
+    n_individuals = len(ordered_ids)
+    if n_individuals < 2:
+        raise ValueError("Need at least 2 unique individuals for Arm C train/eval split")
+
+    pooled_embs = np.stack([np.mean(emb_by_id[sid], axis=0) for sid in ordered_ids], axis=0)
+    pooled_logits = np.stack([np.mean(logits_by_id[sid], axis=0) for sid in ordered_ids], axis=0)
+    shifted = pooled_logits - np.max(pooled_logits, axis=-1, keepdims=True)
+    exp_logits = np.exp(shifted)
+    pooled_head_probs = exp_logits / np.sum(exp_logits, axis=-1, keepdims=True)
+
+    true_props = np.stack([props_by_id[sid] for sid in ordered_ids], axis=0)
+    row_sums = np.sum(true_props, axis=-1, keepdims=True)
+    true_props = np.where(
+        row_sums > 0.0,
+        true_props / np.maximum(row_sums, 1e-12),
+        1.0 / float(true_props.shape[1]),
+    )
+
+    first_win_dosage = np.stack([dosage_by_id[sid][0] for sid in ordered_ids], axis=0)
+
+    rng = np.random.default_rng(seed)
+    perm = rng.permutation(n_individuals)
+    n_train = max(1, min(n_individuals - 1, round(n_individuals * 0.7)))
+    train_idx = perm[:n_train]
+    eval_idx = perm[n_train:]
+
+    eval_true_props = true_props[eval_idx]
+    eval_true_labels = np.argmax(eval_true_props, axis=-1)
+
+    dim = pooled_embs.shape[1]
+    eff_alpha = max(1e-2, float(dim) / float(max(1, n_train)))
+    gf_pred_props = _fit_predict_simplex_probe(
+        pooled_embs[train_idx],
+        true_props[train_idx],
+        pooled_embs[eval_idx],
+        ridge_alpha=eff_alpha,
+    )
+    dosage_pred_props = _fit_predict_simplex_probe(
+        first_win_dosage[train_idx],
+        true_props[train_idx],
+        first_win_dosage[eval_idx],
+        ridge_alpha=1e-2,
+    )
+
+    def _score_props(pred_props: np.ndarray) -> dict[str, float]:
+        pred_labels = np.argmax(pred_props, axis=-1)
+        super_acc = compute_classification_accuracy(eval_true_labels, pred_labels)
+        return {
+            "super_population_accuracy": round(super_acc, 6),
+            "sub_population_accuracy": round(super_acc, 6),
+            "dirichlet_l1_error": round(compute_dirichlet_l1_error(eval_true_props, pred_props), 6),
+            "simplex_l1_error": round(compute_simplex_l1_error(eval_true_props, pred_props), 6),
+            "cross_entropy": round(compute_cross_entropy(eval_true_props, pred_props), 6),
+        }
+
+    gf_dict = _score_props(gf_pred_props)
+    dosage_dict = _score_props(dosage_pred_props)
+    baselines: dict[str, dict[str, float]] = {"dosage_linear_probe": dosage_dict}
+    if pooled_head_probs.shape[1] == eval_true_props.shape[1]:
+        baselines["ancestry_head_pooled"] = _score_props(pooled_head_probs[eval_idx])
+
+    passed = (
+        gf_dict["super_population_accuracy"] >= _ARM_C_SUPER_ACC_TARGET
+        and gf_dict["dirichlet_l1_error"] <= _ARM_C_DIRICHLET_L1_TARGET
+    )
+    notes = [
+        f"checkpoint={checkpoint_path}",
+        f"cohort_dirs={','.join(str(p) for p in cohort_dirs)}",
+        f"n_individuals={n_individuals}",
+        f"total_windows={total_windows}",
+        f"windows_per_individual={round(total_windows / n_individuals, 2)}",
+        f"probe_split=train:{len(train_idx)}/eval:{len(eval_idx)}",
+        f"probe_ridge_alpha={round(eff_alpha, 4)}",
+    ]
+
+    result = BenchmarkArmResult(
+        arm="global-ancestry-multi-window",
+        arm_id="Arm C",
+        passed=passed,
+        seed=seed,
+        n_samples=n_individuals,
+        n_loci=max_loci,
+        duration_seconds=round(time.perf_counter() - t0, 6),
+        metrics=gf_dict,
+        baselines=baselines,
+        notes=notes,
+    )
+    if output_dir is not None:
+        export_json_report(result, output_dir / "arm_c_multi_window.json")
+    log.info("Evaluated Challenge Arm C (multi-window)", passed=passed, **gf_dict)
     return result
 
 

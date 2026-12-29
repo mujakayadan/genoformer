@@ -377,3 +377,67 @@ def test_arm_d_checkpoint_and_zarr_cohort_end_to_end(tmp_path: Path) -> None:
     assert any("probe_split=train:7/eval:3" in note for note in result_a.notes)
     assert (out_dir / "arm_d_lai.json").is_file()
     assert (tex_dir / "arm_d_lai.tex").is_file()
+
+
+def test_arm_c_multi_window_pooling_groups_by_individual(tmp_path: Path) -> None:
+    import zarr
+
+    from genoformer.bench.ancestry import evaluate_global_ancestry_multi_window
+    from genoformer.model.checkpoints import save_checkpoint
+    from genoformer.model.config import GenoformerModelConfig
+    from genoformer.train import Phase1PretrainModel
+
+    cfg = GenoformerModelConfig(
+        d_model=32,
+        n_heads=4,
+        n_local_layers=1,
+        n_global_layers=1,
+        window_size=16,
+        n_ancestry_pops=3,
+        use_natten=False,
+    )
+    model = Phase1PretrainModel(cfg)
+    ckpt_dir = tmp_path / "ckpt_mw"
+    save_checkpoint(model, ckpt_dir, config=cfg.model_dump(mode="json"))
+
+    n_samples = 10
+    n_loci = 32  # 2 windows of 16 per chromosome
+    cohort_dirs: list[Path] = []
+    for chrom in (21, 22):
+        cdir = tmp_path / f"cohort_chr{chrom}"
+        cdir.mkdir()
+        shard = cdir / "shard_0000.zarr"
+        root = zarr.open_group(shard, mode="w")
+        root.attrs["genoformer_zarr_schema"] = "1.0"
+        rng = np.random.default_rng(chrom)
+        haps = rng.integers(0, 2, size=(n_samples, n_loci, 2), dtype=np.uint8)
+        lai = np.zeros((n_samples, n_loci, 2), dtype=np.uint8)
+        ga = np.zeros((n_samples, 3), dtype=np.float32)
+        for i in range(n_samples):
+            ga[i, i % 3] = 1.0
+        root.create_array("haplotypes", data=haps, chunks=(n_samples, n_loci, 2))
+        root.create_array("lai_tracts", data=lai, chunks=(n_samples, n_loci, 2))
+        root.create_array("global_ancestry", data=ga, chunks=(n_samples, 3))
+        root.create_array("chromosomes", data=np.full(n_loci, chrom, dtype=np.uint8))
+        root.create_array("positions_bp", data=np.arange(1, n_loci + 1, dtype=np.int64) * 1000)
+        root.create_array("positions_cm", data=np.linspace(0.0, 1.0, n_loci, dtype=np.float32))
+        root.create_array("ref_alleles", data=np.zeros(n_loci, dtype=np.uint8))
+        root.create_array("alt_alleles", data=np.ones(n_loci, dtype=np.uint8))
+        cohort_dirs.append(cdir)
+
+    out_dir = tmp_path / "mw_out"
+    res = evaluate_global_ancestry_multi_window(
+        ckpt_dir,
+        cohort_dirs,
+        max_individuals=n_samples,
+        max_windows_per_chrom=2,
+        max_loci=16,
+        seed=42,
+        output_dir=out_dir,
+    )
+    assert res.arm == "global-ancestry-multi-window"
+    assert res.n_samples == n_samples
+    assert "ancestry_head_pooled" in res.baselines
+    assert any("total_windows=40" in note for note in res.notes)
+    assert any("windows_per_individual=4.0" in note for note in res.notes)
+    assert (out_dir / "arm_c_multi_window.json").is_file()
