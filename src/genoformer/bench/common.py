@@ -157,6 +157,88 @@ def load_eval_pretrain_model(
     return model
 
 
+def select_eval_mini_batch_size(device: torch.device, total_samples: int) -> int:
+    """Choose a VRAM-safe evaluation mini-batch size for the target device."""
+    if total_samples <= 1:
+        return max(1, total_samples)
+    if device.type == "cuda":
+        import torch
+
+        props = torch.cuda.get_device_properties(device)
+        total_gib = float(props.total_memory) / float(1024**3)
+        cap = 4 if total_gib < 20.0 else 16
+        return min(cap, total_samples)
+    return min(8, total_samples)
+
+
+def load_eval_multi_window_batches(
+    cohort_dirs: Sequence[Path],
+    *,
+    max_individuals: int = 128,
+    max_windows_per_chrom: int = 4,
+    max_loci: int = 4096,
+    seed: int = 42,
+    logger: StructuredLogger | None = None,
+) -> list[CollatedBatch]:
+    """Load evenly spaced non-overlapping windows per individual across one or more cohorts."""
+    from genoformer.data.loader import ChipMaskCollator, CohortSample, ZarrCohortDataset
+
+    if not cohort_dirs:
+        raise ValueError("cohort_dirs must contain at least one cohort directory")
+    if max_individuals < 2:
+        raise ValueError("max_individuals must be >= 2")
+    if max_windows_per_chrom < 1:
+        raise ValueError("max_windows_per_chrom must be >= 1")
+    if max_loci < 1:
+        raise ValueError("max_loci must be >= 1")
+
+    batches: list[CollatedBatch] = []
+    for chrom_idx, cohort_dir in enumerate(cohort_dirs):
+        dataset = ZarrCohortDataset(
+            cohort_dir,
+            verify_manifest=True,
+            window_size=max_loci,
+            window_stride=max_loci,
+            shuffle_shards=False,
+            seed=seed,
+            logger=logger,
+        )
+        per_individual: dict[str, list[CohortSample]] = {}
+        ordered_ids: list[str] = []
+        for sample in dataset.iter_worker(worker_id=0, num_workers=1):
+            base_id = sample.sample_id.rsplit(":w", 1)[0]
+            if base_id not in per_individual:
+                if len(ordered_ids) >= max_individuals:
+                    break
+                ordered_ids.append(base_id)
+                per_individual[base_id] = []
+            per_individual[base_id].append(sample)
+
+        selected: list[CohortSample] = []
+        for base_id in ordered_ids:
+            wins = per_individual[base_id]
+            if len(wins) <= max_windows_per_chrom:
+                chosen = wins
+            else:
+                step = float(len(wins) - 1) / float(max(1, max_windows_per_chrom - 1))
+                idxs = sorted({round(i * step) for i in range(max_windows_per_chrom)})
+                chosen = [wins[i] for i in idxs]
+            selected.extend(chosen)
+
+        if not selected:
+            raise ValueError(f"No samples found in cohort directory: {cohort_dir}")
+        expected_loci = len(selected[0].hap0)
+        aligned = [s for s in selected if len(s.hap0) == expected_loci]
+        collator = ChipMaskCollator(
+            mlm_mask_ratio_range=(0.50, 0.50),
+            contrastive_pairing=False,
+            seed=seed + chrom_idx,
+        )
+        batches.append(collator(aligned))
+
+    return batches
+
+
 def load_eval_cohort_batch(
     cohort_dir: Path,
     max_samples: int = 64,
