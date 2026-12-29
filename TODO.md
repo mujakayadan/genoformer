@@ -336,3 +336,45 @@ Populate `paper/generated/` tables with verified Challenge Arm A–F numbers, up
 
 - [x] `latex_render` produces `paper/main.pdf` cleanly with verified BibTeX citations and figures.
 - [ ] `v1.0.0` GitHub release and wheel artifacts publish cleanly from `main`.
+
+### T-019 Run real external tool baselines on HGDP+1kG chr22 validation
+
+- **Milestone:** M4
+- **Depends on:** T-012, T-013, T-014
+- **Traces:** FR-06, ARCHITECTURE.md §14 Environments and delivery
+- **Estimate:** 2d
+
+Run actual external genomic tools (Beagle 5.4, SHAPEIT5, ADMIXTURE / Neural ADMIXTURE, and KING) on the exact same held-out HGDP+1kG `chr22` validation split used for Challenge Arms A–E so the manuscript reports real external baselines alongside the in-process NumPy surrogates.
+
+**Acceptance criteria**
+
+- [ ] Reproducible benchmark script invokes at least 3 external tools (`Beagle 5.4`, `SHAPEIT5`, `ADMIXTURE` or `KING`) on `data/real_hgdp_1kg_chr22_scaled/val`.
+- [ ] Paper tables clearly separate real external baseline results from NumPy surrogates (`LDpred2-surrogate`, `KING-surrogate`, `hap-ibd-surrogate`).
+
+### T-020 Add multi-window and multi-chromosome pooling for Arm C global ancestry
+
+- **Milestone:** M4
+- **Depends on:** T-013
+- **Traces:** FR-05, FR-06
+- **Estimate:** 1d
+
+Aggregate `genome_embedding` and `ancestry_head` predictions across multiple tiled `4,096`-SNP windows and chromosomes (`chr20` + `chr21` + `chr22`) at inference/evaluation time instead of predicting global super-population ancestry from a single masked `4,096`-SNP `chr22` window.
+
+**Acceptance criteria**
+
+- [ ] Arm C evaluator supports multi-window / multi-chromosome pooling across validation cohorts.
+- [ ] Paper compares single-window vs. multi-window global ancestry accuracy and Dirichlet $L_1$ error.
+
+### T-021 Complete 10k–20k step convergence and multi-chromosome ablation table
+
+- **Milestone:** M4
+- **Depends on:** T-018, T-019, T-020
+- **Traces:** FR-03, FR-06
+- **Estimate:** 3d
+
+Complete the `v0.9` anti-collapse training curve through `10,000+` steps (and optional `8× H100`/`8× H200` multi-chromosome FSDP run for `v1.0.0`), freeze the full progression table (`Phase 1 → v1 → v2 → v0.8 → v0.9 → v1.0`) in `paper/generated/phase2_do_results.tex`, and prepare the manuscript for peer-reviewed venue submission.
+
+**Acceptance criteria**
+
+- [ ] `v0.9` (`step_00010000+`) Challenge Arms A–F metrics (including real Arm E Top-1/Top-5 cross-chip retrieval) are recorded in `paper/`.
+- [ ] `paper/main.pdf` compiles cleanly and Zenodo DOI archive is updated for the submission snapshot.
