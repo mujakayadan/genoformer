@@ -378,3 +378,12 @@ Complete the `v0.9` anti-collapse training curve through `10,000+` steps (and op
 
 - [ ] `v0.9` (`step_00010000+`) Challenge Arms A–F metrics (including real Arm E Top-1/Top-5 cross-chip retrieval) are recorded in `paper/`.
 - [ ] `paper/main.pdf` compiles cleanly and Zenodo DOI archive is updated for the submission snapshot.
+
+## Follow-on research (separate project & paper)
+
+**Cross-Species Evolutionary Foundation Model** *(scoped as a new repository and manuscript after Genoformer `v1.0.0` publication)*:
+
+- **Goal**: Train a Genoformer-lineage foundation model across sequenced species to infer phylogenetic relationships, conserved functional elements, and sequence-to-function mappings across the tree of life.
+- **Data strategy**: Leverage open public reference assemblies (Earth BioGenome Project, Darwin Tree of Life, Vertebrate Genomes Project, Zoonomia, NCBI RefSeq) rather than self-funded sequencing.
+- **Architecture carry-over**: Adapt Genoformer's sparse locus tokenization, continuous evolutionary/physical distance attention bias, and VICReg anti-collapse objectives to multi-species orthologous variation and functional conservation.
+- **Compute plan**: Use the published Genoformer paper as the track record to apply for research compute grants (NSF ACCESS, NAIRR, cloud/NVIDIA academic credits) before scaling multi-species pretraining.
